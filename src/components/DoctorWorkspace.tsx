@@ -1,10 +1,12 @@
 import {
   CalendarPlus,
   FileText,
+  Flag,
   FolderOpen,
   History,
   MessageSquarePlus,
   Phone,
+  Plus,
   Send,
   Stethoscope,
   X,
@@ -20,7 +22,9 @@ import type {
 } from '../types/medical';
 import {ConsultationSheetCard} from './ConsultationSheetCard';
 import {ImageLightboxModal} from './ImageLightboxModal';
+import {SafeAudioPlayer, SafeVideoPlayer} from './MediaPlayers';
 import {MediaRecorderWidget} from './MediaRecorderWidget';
+import {ReportModal, type ReportDraft} from './ReportModal';
 
 interface DoctorWorkspaceProps {
   user: AuthUser;
@@ -71,6 +75,26 @@ export function DoctorWorkspace({
   const [sheetError, setSheetError] = useState('');
 
   const [lightbox, setLightbox] = useState<{url: string; name: string} | null>(null);
+  const [reportDraft, setReportDraft] = useState<ReportDraft | null>(null);
+
+  const QUICK_ITEMS = [
+    'Clichés originaux IRM / Radiographie',
+    'Ordonnances et bilans sanguins récents',
+    'Pièce d’identité',
+    'Carte d’assurance / Mutuelle',
+    'Carnet de suivi / Anciens comptes-rendus',
+  ];
+
+  const appendChecklistItem = (item: string) => {
+    setItemsText((prev) => {
+      const lines = prev
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.includes(item)) return prev;
+      return lines.length > 0 ? `${lines.join('\n')}\n${item}` : item;
+    });
+  };
 
   const openPatientHistory = async (dossier: MedicalDossier) => {
     try {
@@ -228,6 +252,10 @@ export function DoctorWorkspace({
                         type="button"
                         onClick={() => {
                           setSelectedDossier(dossier);
+                          setTextResponse('');
+                          setAudioUrl(null);
+                          setVideoUrl(null);
+                          setResponseStatus('traite');
                           setResponseError('');
                         }}
                         className="px-3.5 py-1.5 bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
@@ -247,6 +275,24 @@ export function DoctorWorkspace({
                       >
                         <CalendarPlus className="w-3.5 h-3.5" />
                         Fiche Consultation Réelle
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setReportDraft({
+                            reportedRole: 'patient',
+                            reportedId: dossier.patientId,
+                            reportedName: `Patient : ${dossier.patientName}`,
+                            targetType: 'dossier',
+                            dossierId: dossier.id,
+                            contextLabel: `Dossier ${dossier.referenceCode} (${dossier.category})`,
+                          })
+                        }
+                        className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Flag className="w-3.5 h-3.5" />
+                        Signaler patient
                       </button>
                     </div>
                   </div>
@@ -323,11 +369,7 @@ export function DoctorWorkspace({
                       <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
                         Vidéo explicative du patient
                       </p>
-                      <video
-                        src={dossier.videoUrl}
-                        controls
-                        className="w-full max-w-lg rounded-xl bg-black border border-slate-200"
-                      />
+                      <SafeVideoPlayer src={dossier.videoUrl} />
                     </div>
                   )}
 
@@ -342,9 +384,15 @@ export function DoctorWorkspace({
                           className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-700 space-y-2"
                         >
                           {r.textResponse && <p className="text-sm">{r.textResponse}</p>}
-                          {r.audioUrl && <audio src={r.audioUrl} controls className="w-full max-w-md" />}
+                          {r.audioUrl && (
+                            <SafeAudioPlayer
+                              src={r.audioUrl}
+                              label="Votre message vocal :"
+                              className="max-w-md"
+                            />
+                          )}
                           {r.videoUrl && (
-                            <video src={r.videoUrl} controls className="w-full max-w-md rounded-lg bg-black" />
+                            <SafeVideoPlayer src={r.videoUrl} className="max-w-md" />
                           )}
                         </div>
                       ))}
@@ -372,7 +420,22 @@ export function DoctorWorkspace({
           ) : (
             <div className="space-y-5">
               {consultations.map((sheet) => (
-                <ConsultationSheetCard key={sheet.id} sheet={sheet} />
+                <ConsultationSheetCard
+                  key={sheet.id}
+                  sheet={sheet}
+                  reportLabel="Signaler patient"
+                  onReport={() =>
+                    setReportDraft({
+                      reportedRole: 'patient',
+                      reportedId: sheet.patientId,
+                      reportedName: `Patient : ${sheet.patientName}`,
+                      targetType: 'consultation',
+                      dossierId: sheet.dossierId,
+                      consultationId: sheet.id,
+                      contextLabel: `Fiche de consultation ${sheet.referenceCode}`,
+                    })
+                  }
+                />
               ))}
             </div>
           )}
@@ -545,12 +608,25 @@ export function DoctorWorkspace({
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
                   Éléments que le patient doit apporter lors de la consultation (un par ligne)
                 </label>
+                <div className="flex flex-wrap gap-1.5 mb-2">
+                  {QUICK_ITEMS.map((item) => (
+                    <button
+                      key={item}
+                      type="button"
+                      onClick={() => appendChecklistItem(item)}
+                      className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-[#0B57D0] border border-blue-200 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                      {item}
+                    </button>
+                  ))}
+                </div>
                 <textarea
                   rows={4}
                   value={itemsText}
                   onChange={(e) => setItemsText(e.target.value)}
                   placeholder="Ex. CD de l'IRM cérébrale&#10;Bilan sanguin complet à jeun&#10;Anciennes ordonnances..."
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl font-handwriting text-xl"
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
                 />
               </div>
 
@@ -642,6 +718,11 @@ export function DoctorWorkspace({
         imageUrl={lightbox?.url || null}
         imageName={lightbox?.name || ''}
         onClose={() => setLightbox(null)}
+      />
+
+      <ReportModal
+        draft={reportDraft}
+        onClose={() => setReportDraft(null)}
       />
     </div>
   );

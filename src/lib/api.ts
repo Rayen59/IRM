@@ -1,4 +1,5 @@
 import type {
+  AccountStatus,
   AuthUser,
   ConsultationSheet,
   DoctorRecord,
@@ -7,6 +8,11 @@ import type {
   MediaAttachment,
   MedicalCategoryId,
   MedicalDossier,
+  ModerationReport,
+  PatientRecord,
+  ReportInspectionData,
+  ReportStatus,
+  ReportTargetType,
 } from '../types/medical';
 
 const TOKEN_KEY = 'rayen_med_token';
@@ -200,6 +206,22 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Mutual Reports (Patient <-> Doctor)
+  createReport: (payload: {
+    reportedRole: 'doctor' | 'patient';
+    reportedId: string;
+    targetType: ReportTargetType;
+    dossierId?: string | null;
+    responseId?: string | null;
+    consultationId?: string | null;
+    reason: string;
+    details: string;
+  }) =>
+    apiRequest<{report: ModerationReport}>('/api/reports', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   // Super Admin
   getAdminDoctors: () => apiRequest<{doctors: DoctorRecord[]}>('/api/admin/doctors'),
 
@@ -217,7 +239,7 @@ export const api = {
   updateDoctor: (
     id: string,
     payload: {
-      status?: 'active' | 'suspended';
+      status?: AccountStatus;
       category?: MedicalCategoryId;
       password?: string;
     },
@@ -232,6 +254,33 @@ export const api = {
       method: 'DELETE',
     }),
 
+  getAdminPatients: () => apiRequest<{patients: PatientRecord[]}>('/api/admin/patients'),
+
+  updatePatientStatus: (id: string, status: AccountStatus) =>
+    apiRequest<{patient: PatientRecord}>(`/api/admin/patients/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({status}),
+    }),
+
+  deletePatient: (id: string) =>
+    apiRequest<{ok: boolean}>(`/api/admin/patients/${id}`, {
+      method: 'DELETE',
+    }),
+
+  getAdminReports: () => apiRequest<{reports: ModerationReport[]}>('/api/admin/reports'),
+
+  inspectAdminReport: (id: string) =>
+    apiRequest<ReportInspectionData>(`/api/admin/reports/${id}/inspect`),
+
+  updateAdminReport: (
+    id: string,
+    payload: {status?: ReportStatus; adminNote?: string},
+  ) =>
+    apiRequest<{report: ModerationReport}>(`/api/admin/reports/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
   getAdminOverview: () =>
     apiRequest<{
       totalDoctors: number;
@@ -239,6 +288,8 @@ export const api = {
       totalPatients: number;
       totalDossiers: number;
       totalConsultations: number;
+      pendingReports: number;
+      suspendedAccounts: number;
       dossiers: Array<{
         id: string;
         referenceCode: string;

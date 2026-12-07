@@ -4,6 +4,7 @@ import fs from 'fs';
 import multer from 'multer';
 import path from 'path';
 import type {
+  AccountStatus,
   AuthUser,
   ConsultationSheet,
   DoctorRecord,
@@ -12,6 +13,10 @@ import type {
   HistoryEvent,
   MedicalCategoryId,
   MedicalDossier,
+  ModerationReport,
+  PatientRecord,
+  ReportStatus,
+  ReportTargetType,
 } from '../src/types/medical.ts';
 
 const IS_VERCEL = process.env.VERCEL === '1';
@@ -34,6 +39,7 @@ interface StoredPatient {
   phone: string;
   normalizedPhone: string;
   passwordHash: string;
+  status?: AccountStatus;
   createdAt: string;
 }
 
@@ -48,6 +54,7 @@ interface DatabaseSchema {
   doctors: StoredDoctor[];
   dossiers: MedicalDossier[];
   consultations: ConsultationSheet[];
+  reports: ModerationReport[];
 }
 
 // In-memory cache for sub-millisecond reads & writes
@@ -80,6 +87,7 @@ function loadDatabase(): DatabaseSchema {
       doctors: [],
       dossiers: [],
       consultations: [],
+      reports: [],
     };
     try {
       fs.writeFileSync(DB_FILE, JSON.stringify(initial, null, 2), 'utf-8');
@@ -97,10 +105,11 @@ function loadDatabase(): DatabaseSchema {
       doctors: Array.isArray(parsed.doctors) ? parsed.doctors : [],
       dossiers: Array.isArray(parsed.dossiers) ? parsed.dossiers : [],
       consultations: Array.isArray(parsed.consultations) ? parsed.consultations : [],
+      reports: Array.isArray(parsed.reports) ? parsed.reports : [],
     };
     return dbCache;
   } catch {
-    dbCache = {patients: [], doctors: [], dossiers: [], consultations: []};
+    dbCache = {patients: [], doctors: [], dossiers: [], consultations: [], reports: []};
     return dbCache;
   }
 }
@@ -127,9 +136,10 @@ async function hydrateFromRemoteKv(): Promise<void> {
         consultations: Array.isArray(parsed.consultations)
           ? parsed.consultations
           : [],
+        reports: Array.isArray(parsed.reports) ? parsed.reports : [],
       };
     } else if (!dbCache) {
-      dbCache = {patients: [], doctors: [], dossiers: [], consultations: []};
+      dbCache = {patients: [], doctors: [], dossiers: [], consultations: [], reports: []};
     }
   } catch {
     // Fallback to local /tmp or disk
@@ -375,7 +385,14 @@ export function createApiApp() {
 
   if (!IS_VERCEL) {
     ensureDirectories();
-    app.use('/uploads', express.static(UPLOADS_DIR));
+    app.use(
+      '/uploads',
+      express.static(UPLOADS_DIR, {
+        setHeaders: (res) => {
+          res.setHeader('Accept-Ranges', 'bytes');
+        },
+      }),
+    );
   }
 
   function getAuthUser(req: express.Request): AuthUser | null {
@@ -401,6 +418,21 @@ export function createApiApp() {
           name: doctor.name,
           email: doctor.email,
           category: doctor.category,
+        };
+      }
+    }
+
+    if (user.role === 'patient') {
+      const db = loadDatabase();
+      const patient = db.patients.find((p) => p.id === user.id);
+      if (patient) {
+        if ((patient.status || 'active') === 'suspended') return null;
+        return {
+          id: patient.id,
+          role: 'patient',
+          name: patient.name,
+          email: patient.email,
+          phone: patient.phone,
         };
       }
     }
@@ -541,6 +573,7 @@ export function createApiApp() {
       phone: phone.trim(),
       normalizedPhone: normPhone,
       passwordHash: hashPassword(password),
+      status: 'active',
       createdAt: new Date().toISOString(),
     };
 
@@ -622,6 +655,14 @@ export function createApiApp() {
       res
         .status(401)
         .json({error: 'Adresse e-mail ou mot de passe incorrect.'});
+      return;
+    }
+
+    if ((patient.status || 'active') === 'suspended') {
+      res.status(403).json({
+        error:
+          "Ce compte utilisateur a été bloqué par l'administrateur.",
+      });
       return;
     }
 
@@ -804,14 +845,183 @@ export function createApiApp() {
     res.json({ok: true});
   });
 
+  app.get('/api/admin/patients', requireAuth(['admin']), (_req, res) => {
+    const db = loadDatabase();
+    const patients: PatientRecord[] = db.patients.map((p) => ({
+      id: p.id,
+      name: p.name,
+      email: p.email,
+      phone: p.phone,
+      status: p.status || 'active',
+      createdAt: p.createdAt,
+    }));
+    res.json({patients});
+  });
+
+  app.patch('/api/admin/patients/:id', requireAuth(['admin']), async (req, res) => {
+    const {id} = req.params;
+    const {status} = req.body as {status?: AccountStatus};
+    if (status !== 'active' && status !== 'suspended') {
+      res.status(400).json({error: 'Statut de compte invalide.'});
+      return;
+    }
+
+    const db = loadDatabase();
+    const patient = db.patients.find((p) => p.id === id);
+    if (!patient) {
+      res.status(404).json({error: 'Compte utilisateur introuvable.'});
+      return;
+    }
+
+    patient.status = status;
+    await saveDatabase(db);
+    broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
+
+    res.json({
+      patient: {
+        id: patient.id,
+        name: patient.name,
+        email: patient.email,
+        phone: patient.phone,
+        status: patient.status,
+        createdAt: patient.createdAt,
+      },
+    });
+  });
+
+  app.delete('/api/admin/patients/:id', requireAuth(['admin']), async (req, res) => {
+    const {id} = req.params;
+    const db = loadDatabase();
+    const index = db.patients.findIndex((p) => p.id === id);
+    if (index === -1) {
+      res.status(404).json({error: 'Compte utilisateur introuvable.'});
+      return;
+    }
+    db.patients.splice(index, 1);
+    await saveDatabase(db);
+    broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
+    res.json({ok: true});
+  });
+
+  function resolveReportedAccountStatus(
+    db: DatabaseSchema,
+    role: 'doctor' | 'patient',
+    id: string,
+  ): AccountStatus | 'deleted' {
+    if (role === 'doctor') {
+      const doc = db.doctors.find((d) => d.id === id);
+      return doc ? doc.status : 'deleted';
+    }
+    const pat = db.patients.find((p) => p.id === id);
+    return pat ? pat.status || 'active' : 'deleted';
+  }
+
+  app.get('/api/admin/reports', requireAuth(['admin']), (_req, res) => {
+    const db = loadDatabase();
+    const reports = [...db.reports]
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+      )
+      .map((r) => ({
+        ...r,
+        reportedAccountStatus: resolveReportedAccountStatus(
+          db,
+          r.reportedRole,
+          r.reportedId,
+        ),
+      }));
+    res.json({reports});
+  });
+
+  app.get('/api/admin/reports/:id/inspect', requireAuth(['admin']), (req, res) => {
+    const {id} = req.params;
+    const db = loadDatabase();
+    const report = db.reports.find((r) => r.id === id);
+    if (!report) {
+      res.status(404).json({error: 'Signalement introuvable.'});
+      return;
+    }
+
+    const dossier = report.dossierId
+      ? db.dossiers.find((d) => d.id === report.dossierId) || null
+      : null;
+
+    const targetResponse =
+      dossier && report.responseId
+        ? dossier.responses.find((r) => r.id === report.responseId) || null
+        : null;
+
+    const consultation = report.consultationId
+      ? db.consultations.find((c) => c.id === report.consultationId) || null
+      : report.dossierId
+        ? db.consultations.find((c) => c.dossierId === report.dossierId) || null
+        : null;
+
+    res.json({
+      report,
+      reportedAccountStatus: resolveReportedAccountStatus(
+        db,
+        report.reportedRole,
+        report.reportedId,
+      ),
+      dossier,
+      targetResponse,
+      consultation,
+    });
+  });
+
+  app.patch('/api/admin/reports/:id', requireAuth(['admin']), async (req, res) => {
+    const {id} = req.params;
+    const {status, adminNote} = req.body as {
+      status?: ReportStatus;
+      adminNote?: string;
+    };
+
+    const db = loadDatabase();
+    const report = db.reports.find((r) => r.id === id);
+    if (!report) {
+      res.status(404).json({error: 'Signalement introuvable.'});
+      return;
+    }
+
+    if (status === 'en_attente' || status === 'examine' || status === 'resolu') {
+      report.status = status;
+    }
+    if (typeof adminNote === 'string') {
+      report.adminNote = adminNote.trim();
+    }
+    report.updatedAt = new Date().toISOString();
+
+    await saveDatabase(db);
+    broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
+    res.json({
+      report: {
+        ...report,
+        reportedAccountStatus: resolveReportedAccountStatus(
+          db,
+          report.reportedRole,
+          report.reportedId,
+        ),
+      },
+    });
+  });
+
   app.get('/api/admin/overview', requireAuth(['admin']), (_req, res) => {
     const db = loadDatabase();
+    const suspendedDoctors = db.doctors.filter((d) => d.status === 'suspended').length;
+    const suspendedPatients = db.patients.filter(
+      (p) => (p.status || 'active') === 'suspended',
+    ).length;
+
     res.json({
       totalDoctors: db.doctors.length,
       activeDoctors: db.doctors.filter((d) => d.status === 'active').length,
       totalPatients: db.patients.length,
       totalDossiers: db.dossiers.length,
       totalConsultations: db.consultations.length,
+      pendingReports: db.reports.filter((r) => r.status === 'en_attente').length,
+      suspendedAccounts: suspendedDoctors + suspendedPatients,
       dossiers: db.dossiers.map((d) => ({
         id: d.id,
         referenceCode: d.referenceCode,
@@ -821,6 +1031,127 @@ export function createApiApp() {
         createdAt: d.createdAt,
       })),
     });
+  });
+
+  // --- MUTUAL REPORTING (PATIENT <-> DOCTOR -> SUPER ADMIN) ---
+  app.post('/api/reports', requireAuth(['patient', 'doctor']), async (req, res) => {
+    const user = (req as express.Request & {authUser: AuthUser}).authUser;
+    const {
+      reportedRole,
+      reportedId,
+      targetType,
+      dossierId,
+      responseId,
+      consultationId,
+      reason,
+      details,
+    } = req.body as {
+      reportedRole?: 'doctor' | 'patient';
+      reportedId?: string;
+      targetType?: ReportTargetType;
+      dossierId?: string | null;
+      responseId?: string | null;
+      consultationId?: string | null;
+      reason?: string;
+      details?: string;
+    };
+
+    if (!reportedRole || !reportedId || !targetType || !reason?.trim() || !details?.trim()) {
+      res.status(400).json({
+        error: 'Veuillez préciser le motif et les détails du signalement.',
+      });
+      return;
+    }
+
+    const db = loadDatabase();
+
+    let reportedName = '';
+    let reportedEmail = '';
+    let reportedCategory: MedicalCategoryId | undefined;
+    let resolvedDossierId = dossierId || null;
+
+    if (user.role === 'patient') {
+      if (reportedRole !== 'doctor') {
+        res.status(403).json({error: 'Un patient ne peut signaler qu’un médecin.'});
+        return;
+      }
+
+      const dossier = dossierId
+        ? db.dossiers.find((d) => d.id === dossierId && d.patientId === user.id)
+        : null;
+      const consultation = consultationId
+        ? db.consultations.find((c) => c.id === consultationId && c.patientId === user.id)
+        : null;
+
+      if (!dossier && !consultation) {
+        res.status(403).json({error: 'Élément signalé non associé à votre compte.'});
+        return;
+      }
+      if (!resolvedDossierId && consultation?.dossierId) {
+        resolvedDossierId = consultation.dossierId;
+      }
+
+      const docRecord = db.doctors.find((d) => d.id === reportedId);
+      const respRecord = dossier?.responses.find((r) => r.id === responseId && r.doctorId === reportedId);
+
+      reportedName = docRecord?.name || respRecord?.doctorName || consultation?.doctorName || 'Médecin';
+      reportedEmail = docRecord?.email || '';
+      reportedCategory = docRecord?.category || respRecord?.doctorCategory || consultation?.doctorCategory;
+    } else {
+      if (reportedRole !== 'patient') {
+        res.status(403).json({error: 'Un médecin ne peut signaler qu’un patient.'});
+        return;
+      }
+
+      const dossier = dossierId
+        ? db.dossiers.find((d) => d.id === dossierId && d.category === user.category)
+        : null;
+      const consultation = consultationId
+        ? db.consultations.find((c) => c.id === consultationId && c.doctorCategory === user.category)
+        : null;
+
+      if (!dossier && !consultation) {
+        res.status(403).json({error: 'Ce patient n’appartient pas à votre spécialité.'});
+        return;
+      }
+      if (!resolvedDossierId && consultation?.dossierId) {
+        resolvedDossierId = consultation.dossierId;
+      }
+
+      const patRecord = db.patients.find((p) => p.id === reportedId);
+      reportedName = patRecord?.name || dossier?.patientName || consultation?.patientName || 'Patient';
+      reportedEmail = patRecord?.email || dossier?.patientEmail || consultation?.patientEmail || '';
+    }
+
+    const now = new Date().toISOString();
+    const newReport: ModerationReport = {
+      id: `rep-${crypto.randomUUID()}`,
+      referenceCode: generateReferenceCode('SIG'),
+      reporterId: user.id,
+      reporterRole: user.role === 'doctor' ? 'doctor' : 'patient',
+      reporterName: user.name,
+      reporterEmail: user.email,
+      reportedId,
+      reportedRole,
+      reportedName,
+      reportedEmail,
+      reportedCategory,
+      targetType,
+      dossierId: resolvedDossierId,
+      responseId: responseId || null,
+      consultationId: consultationId || null,
+      reason: reason.trim(),
+      details: details.trim(),
+      status: 'en_attente',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    db.reports.push(newReport);
+    await saveDatabase(db);
+
+    broadcastEvent('sync', {scope: 'admin', reportId: newReport.id}, (u) => u.role === 'admin');
+    res.status(201).json({report: newReport});
   });
 
   // --- PATIENT ENDPOINTS ---

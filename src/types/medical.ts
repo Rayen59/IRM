@@ -1,5 +1,7 @@
 export type UserRole = 'patient' | 'doctor' | 'admin';
 
+export type AccountStatus = 'active' | 'suspended';
+
 export type MedicalCategoryId =
   | 'Cardiologie'
   | 'Neurologie'
@@ -82,9 +84,18 @@ export interface DoctorRecord {
   name: string;
   email: string;
   category: MedicalCategoryId;
-  status: 'active' | 'suspended';
+  status: AccountStatus;
   createdAt: string;
   plainPassword?: string;
+}
+
+export interface PatientRecord {
+  id: string;
+  name: string;
+  email: string;
+  phone: string;
+  status: AccountStatus;
+  createdAt: string;
 }
 
 export interface MediaAttachment {
@@ -160,4 +171,40 @@ export interface HistoryEvent {
   dossier?: MedicalDossier;
   response?: DoctorResponse;
   consultation?: ConsultationSheet;
+}
+
+export type ReportTargetType = 'dossier' | 'response' | 'consultation';
+export type ReportStatus = 'en_attente' | 'examine' | 'resolu';
+
+export interface ModerationReport {
+  id: string;
+  referenceCode: string;
+  reporterId: string;
+  reporterRole: 'patient' | 'doctor';
+  reporterName: string;
+  reporterEmail: string;
+  reportedId: string;
+  reportedRole: 'doctor' | 'patient';
+  reportedName: string;
+  reportedEmail: string;
+  reportedCategory?: MedicalCategoryId;
+  targetType: ReportTargetType;
+  dossierId: string | null;
+  responseId: string | null;
+  consultationId: string | null;
+  reason: string;
+  details: string;
+  status: ReportStatus;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+  reportedAccountStatus?: AccountStatus | 'deleted';
+}
+
+export interface ReportInspectionData {
+  report: ModerationReport;
+  reportedAccountStatus: AccountStatus | 'deleted';
+  dossier: MedicalDossier | null;
+  targetResponse: DoctorResponse | null;
+  consultation: ConsultationSheet | null;
 }

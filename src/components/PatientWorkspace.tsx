@@ -2,6 +2,7 @@ import {
   Camera,
   Clock,
   FileText,
+  Flag,
   FolderPlus,
   History,
   Image as ImageIcon,
@@ -25,8 +26,10 @@ import {
 } from '../types/medical';
 import {ConsultationSheetCard} from './ConsultationSheetCard';
 import {ImageLightboxModal} from './ImageLightboxModal';
+import {SafeAudioPlayer, SafeVideoPlayer} from './MediaPlayers';
 import {MediaRecorderWidget} from './MediaRecorderWidget';
 import {MedicalCameraScanner} from './MedicalCameraScanner';
+import {ReportModal, type ReportDraft} from './ReportModal';
 
 interface PatientWorkspaceProps {
   activeSection: 'dossiers' | 'history' | 'consultations';
@@ -77,6 +80,7 @@ export function PatientWorkspace({
   const [formError, setFormError] = useState('');
   const [lightbox, setLightbox] = useState<{url: string; name: string} | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [reportDraft, setReportDraft] = useState<ReportDraft | null>(null);
 
   // Sync preselected category/zone cleanly when composer opens from 3D viewer
   useEffect(() => {
@@ -317,11 +321,7 @@ export function PatientWorkspace({
                         <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-2">
                           Votre vidéo explicative
                         </p>
-                        <video
-                          src={dossier.videoUrl}
-                          controls
-                          className="w-full max-w-lg rounded-xl bg-black border border-slate-200"
-                        />
+                        <SafeVideoPlayer src={dossier.videoUrl} />
                       </div>
                     )}
 
@@ -341,9 +341,29 @@ export function PatientWorkspace({
                               <span className="font-bold text-slate-900">
                                 {resp.doctorName} · {resp.doctorCategory}
                               </span>
-                              <span className="font-mono-tabular">
-                                {new Date(resp.createdAt).toLocaleString('fr-FR')}
-                              </span>
+                              <div className="flex items-center gap-2">
+                                <span className="font-mono-tabular">
+                                  {new Date(resp.createdAt).toLocaleString('fr-FR')}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReportDraft({
+                                      reportedRole: 'doctor',
+                                      reportedId: resp.doctorId,
+                                      reportedName: `${resp.doctorName} (${resp.doctorCategory})`,
+                                      targetType: 'response',
+                                      dossierId: dossier.id,
+                                      responseId: resp.id,
+                                      contextLabel: `Réponse médicale sur dossier ${dossier.referenceCode}`,
+                                    })
+                                  }
+                                  className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-lg font-semibold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Flag className="w-3 h-3" />
+                                  Signaler
+                                </button>
+                              </div>
                             </div>
 
                             {resp.textResponse && (
@@ -353,12 +373,11 @@ export function PatientWorkspace({
                             )}
 
                             {resp.audioUrl && (
-                              <div>
-                                <p className="text-xs font-semibold text-slate-600 mb-1">
-                                  Message vocal explicatif du médecin :
-                                </p>
-                                <audio src={resp.audioUrl} controls className="w-full max-w-md" />
-                              </div>
+                              <SafeAudioPlayer
+                                src={resp.audioUrl}
+                                label="Message vocal explicatif du médecin :"
+                                className="max-w-md"
+                              />
                             )}
 
                             {resp.videoUrl && (
@@ -366,11 +385,7 @@ export function PatientWorkspace({
                                 <p className="text-xs font-semibold text-slate-600 mb-1">
                                   Vidéo explicative du traitement :
                                 </p>
-                                <video
-                                  src={resp.videoUrl}
-                                  controls
-                                  className="w-full max-w-lg rounded-xl bg-black"
-                                />
+                                <SafeVideoPlayer src={resp.videoUrl} />
                               </div>
                             )}
                           </div>
@@ -455,7 +470,22 @@ export function PatientWorkspace({
           ) : (
             <div className="space-y-5">
               {consultations.map((sheet) => (
-                <ConsultationSheetCard key={sheet.id} sheet={sheet} />
+                <ConsultationSheetCard
+                  key={sheet.id}
+                  sheet={sheet}
+                  reportLabel="Signaler médecin"
+                  onReport={() =>
+                    setReportDraft({
+                      reportedRole: 'doctor',
+                      reportedId: sheet.doctorId,
+                      reportedName: `${sheet.doctorName} (${sheet.doctorCategory})`,
+                      targetType: 'consultation',
+                      dossierId: sheet.dossierId,
+                      consultationId: sheet.id,
+                      contextLabel: `Fiche de consultation ${sheet.referenceCode}`,
+                    })
+                  }
+                />
               ))}
             </div>
           )}
@@ -711,6 +741,11 @@ export function PatientWorkspace({
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}
         onAttachScan={(scan) => setMriImages((prev) => [...prev, scan])}
+      />
+
+      <ReportModal
+        draft={reportDraft}
+        onClose={() => setReportDraft(null)}
       />
     </div>
   );

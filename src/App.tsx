@@ -13,6 +13,8 @@ import type {
   HistoryEvent,
   MedicalCategoryId,
   MedicalDossier,
+  ModerationReport,
+  PatientRecord,
 } from './types/medical';
 
 type AppTab =
@@ -36,6 +38,8 @@ interface RoleCacheSnapshot {
   doctorDossiers?: MedicalDossier[];
   doctorConsultations?: ConsultationSheet[];
   adminDoctors?: DoctorRecord[];
+  adminPatients?: PatientRecord[];
+  adminReports?: ModerationReport[];
 }
 
 function readRoleCache(userId: string): RoleCacheSnapshot {
@@ -152,12 +156,16 @@ export default function App() {
 
   // Super Admin Data
   const [adminDoctors, setAdminDoctors] = useState<DoctorRecord[]>([]);
+  const [adminPatients, setAdminPatients] = useState<PatientRecord[]>([]);
+  const [adminReports, setAdminReports] = useState<ModerationReport[]>([]);
   const [adminOverview, setAdminOverview] = useState({
     totalDoctors: 0,
     activeDoctors: 0,
     totalPatients: 0,
     totalDossiers: 0,
     totalConsultations: 0,
+    pendingReports: 0,
+    suspendedAccounts: 0,
   });
 
   // Stability guards: prevent stale async overwrites & redundant React re-renders
@@ -272,8 +280,10 @@ export default function App() {
               );
             }
           } else if (currentUser.role === 'admin') {
-            const [docRes, ovRes] = await Promise.all([
+            const [docRes, patRes, repRes, ovRes] = await Promise.all([
               api.getAdminDoctors(),
+              api.getAdminPatients(),
+              api.getAdminReports(),
               api.getAdminOverview(),
             ]);
             if (mutationEpochRef.current !== startEpoch) return;
@@ -292,8 +302,14 @@ export default function App() {
                 }
               }
               const nextDoctors = Array.from(docMap.values());
-              writeRoleCache(currentUser.id, {adminDoctors: nextDoctors});
+              writeRoleCache(currentUser.id, {
+                adminDoctors: nextDoctors,
+                adminPatients: patRes.patients,
+                adminReports: repRes.reports,
+              });
               setIfChanged('adminDoctors', nextDoctors, setAdminDoctors);
+              setIfChanged('adminPatients', patRes.patients, setAdminPatients);
+              setIfChanged('adminReports', repRes.reports, setAdminReports);
               setIfChanged(
                 'adminOverview',
                 {
@@ -305,11 +321,15 @@ export default function App() {
                   totalPatients: ovRes.totalPatients,
                   totalDossiers: ovRes.totalDossiers,
                   totalConsultations: ovRes.totalConsultations,
+                  pendingReports: ovRes.pendingReports,
+                  suspendedAccounts: ovRes.suspendedAccounts,
                 },
                 setAdminOverview,
               );
             } else {
               setIfChanged('adminDoctors', docRes.doctors, setAdminDoctors);
+              setIfChanged('adminPatients', patRes.patients, setAdminPatients);
+              setIfChanged('adminReports', repRes.reports, setAdminReports);
               setIfChanged('adminOverview', ovRes, setAdminOverview);
             }
           }
@@ -557,6 +577,45 @@ export default function App() {
     [user],
   );
 
+  const handleAdminPatientUpdated = useCallback(
+    (patient: PatientRecord) => {
+      if (!user) return;
+      mutationEpochRef.current += 1;
+      setAdminPatients((prev) => {
+        const next = prev.map((p) => (p.id === patient.id ? patient : p));
+        lastDigestRef.current.adminPatients = JSON.stringify(next);
+        return next;
+      });
+    },
+    [user],
+  );
+
+  const handleAdminPatientDeleted = useCallback(
+    (patientId: string) => {
+      if (!user) return;
+      mutationEpochRef.current += 1;
+      setAdminPatients((prev) => {
+        const next = prev.filter((p) => p.id !== patientId);
+        lastDigestRef.current.adminPatients = JSON.stringify(next);
+        return next;
+      });
+    },
+    [user],
+  );
+
+  const handleAdminReportUpdated = useCallback(
+    (report: ModerationReport) => {
+      if (!user) return;
+      mutationEpochRef.current += 1;
+      setAdminReports((prev) => {
+        const next = prev.map((r) => (r.id === report.id ? report : r));
+        lastDigestRef.current.adminReports = JSON.stringify(next);
+        return next;
+      });
+    },
+    [user],
+  );
+
   const handleAuthSuccess = (loggedInUser: AuthUser) => {
     lastDigestRef.current = {};
     deletedDoctorIdsRef.current.clear();
@@ -583,6 +642,8 @@ export default function App() {
     setDoctorDossiers([]);
     setDoctorConsultations([]);
     setAdminDoctors([]);
+    setAdminPatients([]);
+    setAdminReports([]);
     setActiveTab('atlas3d');
   };
 
@@ -830,10 +891,15 @@ export default function App() {
         {user?.role === 'admin' && activeTab === 'admin' && (
           <AdminWorkspace
             doctors={adminDoctors}
+            patients={adminPatients}
+            reports={adminReports}
             overview={adminOverview}
             onDoctorCreated={handleAdminDoctorCreated}
             onDoctorUpdated={handleAdminDoctorUpdated}
             onDoctorDeleted={handleAdminDoctorDeleted}
+            onPatientUpdated={handleAdminPatientUpdated}
+            onPatientDeleted={handleAdminPatientDeleted}
+            onReportUpdated={handleAdminReportUpdated}
             onRefresh={() => loadRoleData(user)}
           />
         )}
