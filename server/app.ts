@@ -159,14 +159,23 @@ function resolveRestKvConfig(): RestKvConfig | null {
     }
   }
 
-  // Scan custom Vercel Marketplace prefixes (e.g. <PREFIX>_REST_API_URL / <PREFIX>_REST_API_TOKEN)
+  // Scan custom Vercel Marketplace prefixes (e.g. <PREFIX>_REST_API_URL or <PREFIX>_REST_URL)
   for (const key of Object.keys(process.env)) {
-    if (!key.endsWith('_REST_API_URL')) continue;
-    const prefix = key.slice(0, -'_REST_API_URL'.length);
-    const url = (process.env[key] || '').trim().replace(/\/+$/, '');
-    const token = (process.env[`${prefix}_REST_API_TOKEN`] || '').trim();
-    if (url.startsWith('http') && token) {
-      return {url, token};
+    if (key.endsWith('_REST_API_URL')) {
+      const prefix = key.slice(0, -'_REST_API_URL'.length);
+      const url = (process.env[key] || '').trim().replace(/\/+$/, '');
+      const token = (process.env[`${prefix}_REST_API_TOKEN`] || '').trim();
+      if (url.startsWith('http') && token) {
+        return {url, token};
+      }
+    }
+    if (key.endsWith('_REST_URL')) {
+      const prefix = key.slice(0, -'_REST_URL'.length);
+      const url = (process.env[key] || '').trim().replace(/\/+$/, '');
+      const token = (process.env[`${prefix}_REST_TOKEN`] || '').trim();
+      if (url.startsWith('http') && token) {
+        return {url, token};
+      }
     }
   }
   return null;
@@ -408,39 +417,62 @@ async function remoteGetKeys(): Promise<{
   }
 
   if (kind === 'redis') {
-    const client = getRedisClient();
-    if (!client) {
-      return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const client = getRedisClient();
+      if (!client) {
+        return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
+      }
+      try {
+        const values = await client.mget(
+          KV_ACCOUNTS_KEY,
+          KV_CLINICAL_KEY,
+          KV_LEGACY_KEY,
+        );
+        return {
+          ok: true,
+          accountsRaw: values[0] ?? null,
+          clinicalRaw: values[1] ?? null,
+          legacyRaw: values[2] ?? null,
+        };
+      } catch (err) {
+        redisClient?.disconnect();
+        redisClient = null;
+        redisClientUrl = '';
+        if (attempt === 1) throw err;
+      }
     }
-    const values = await client.mget(KV_ACCOUNTS_KEY, KV_CLINICAL_KEY, KV_LEGACY_KEY);
-    return {
-      ok: true,
-      accountsRaw: values[0] ?? null,
-      clinicalRaw: values[1] ?? null,
-      legacyRaw: values[2] ?? null,
-    };
   }
 
   // PostgreSQL
-  const pool = getPgPool();
-  if (!pool) {
-    return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const pool = getPgPool();
+    if (!pool) {
+      return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
+    }
+    try {
+      await ensurePgTable(pool);
+      const res = await pool.query<{key: string; value: string}>(
+        'SELECT key, value FROM rayen_med_kv WHERE key = ANY($1)',
+        [[KV_ACCOUNTS_KEY, KV_CLINICAL_KEY, KV_LEGACY_KEY]],
+      );
+      const byKey = new Map<string, string>();
+      for (const row of res.rows) {
+        byKey.set(row.key, row.value);
+      }
+      return {
+        ok: true,
+        accountsRaw: byKey.get(KV_ACCOUNTS_KEY) ?? null,
+        clinicalRaw: byKey.get(KV_CLINICAL_KEY) ?? null,
+        legacyRaw: byKey.get(KV_LEGACY_KEY) ?? null,
+      };
+    } catch (err) {
+      pgPool = null;
+      pgPoolUrl = '';
+      pgTablePromise = null;
+      if (attempt === 1) throw err;
+    }
   }
-  await ensurePgTable(pool);
-  const res = await pool.query<{key: string; value: string}>(
-    'SELECT key, value FROM rayen_med_kv WHERE key = ANY($1)',
-    [[KV_ACCOUNTS_KEY, KV_CLINICAL_KEY, KV_LEGACY_KEY]],
-  );
-  const byKey = new Map<string, string>();
-  for (const row of res.rows) {
-    byKey.set(row.key, row.value);
-  }
-  return {
-    ok: true,
-    accountsRaw: byKey.get(KV_ACCOUNTS_KEY) ?? null,
-    clinicalRaw: byKey.get(KV_CLINICAL_KEY) ?? null,
-    legacyRaw: byKey.get(KV_LEGACY_KEY) ?? null,
-  };
+  return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
 }
 
 async function remoteSetKey(key: string, value: string): Promise<boolean> {
@@ -453,22 +485,42 @@ async function remoteSetKey(key: string, value: string): Promise<boolean> {
   }
 
   if (kind === 'redis') {
-    const client = getRedisClient();
-    if (!client) return false;
-    await client.set(key, value);
-    return true;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const client = getRedisClient();
+      if (!client) return false;
+      try {
+        await client.set(key, value);
+        return true;
+      } catch (err) {
+        redisClient?.disconnect();
+        redisClient = null;
+        redisClientUrl = '';
+        if (attempt === 1) throw err;
+      }
+    }
+    return false;
   }
 
-  const pool = getPgPool();
-  if (!pool) return false;
-  await ensurePgTable(pool);
-  await pool.query(
-    `INSERT INTO rayen_med_kv (key, value, updated_at)
-     VALUES ($1, $2, NOW())
-     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
-    [key, value],
-  );
-  return true;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const pool = getPgPool();
+    if (!pool) return false;
+    try {
+      await ensurePgTable(pool);
+      await pool.query(
+        `INSERT INTO rayen_med_kv (key, value, updated_at)
+         VALUES ($1, $2, NOW())
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+        [key, value],
+      );
+      return true;
+    } catch (err) {
+      pgPool = null;
+      pgPoolUrl = '';
+      pgTablePromise = null;
+      if (attempt === 1) throw err;
+    }
+  }
+  return false;
 }
 
 async function hydrateFromRemoteKv(): Promise<void> {
