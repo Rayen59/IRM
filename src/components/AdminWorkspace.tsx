@@ -132,10 +132,11 @@ export function AdminWorkspace({
     setSuccessMsg('');
     setCreating(true);
     try {
+      const cleanName = name.trim();
       const res = await api.createDoctor({
-        name: name.startsWith('Dr.') ? name : `Dr. ${name}`,
+        name: /^dr\.?\s*/i.test(cleanName) ? cleanName : `Dr. ${cleanName}`,
         category,
-        email,
+        email: email.trim(),
         password,
       });
       onDoctorCreated(res.doctor);

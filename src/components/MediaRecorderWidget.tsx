@@ -1,7 +1,7 @@
 import {Mic, Square, Trash2, Upload, Video} from 'lucide-react';
-import {useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {uploadMediaFile} from '../lib/api';
-import {SafeAudioPlayer, SafeVideoPlayer} from './MediaPlayers';
+import {MkChannelBadge, SafeAudioPlayer, SafeVideoPlayer} from './MediaPlayers';
 
 interface MediaRecorderWidgetProps {
   mode: 'audio' | 'video';
@@ -11,7 +11,6 @@ interface MediaRecorderWidgetProps {
 }
 
 function encodeWavFromFloat32(samples: Float32Array, sampleRate: number): Blob {
-  // Downsample to 22050 Hz if higher to keep voice messages crisp & compact
   const targetRate = sampleRate > 24000 ? 22050 : sampleRate;
   let outputSamples = samples;
   if (targetRate !== sampleRate) {
@@ -39,13 +38,13 @@ function encodeWavFromFloat32(samples: Float32Array, sampleRate: number): Blob {
   view.setUint32(4, 36 + numSamples * 2, true);
   writeString(8, 'WAVE');
   writeString(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
-  view.setUint16(22, 1, true); // Mono
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, targetRate, true);
   view.setUint32(28, targetRate * 2, true);
   view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true); // 16-bit
+  view.setUint16(34, 16, true);
   writeString(36, 'data');
   view.setUint32(40, numSamples * 2, true);
 
@@ -76,41 +75,50 @@ function extensionFromMime(mimeType: string, fallback: string): string {
   return fallback;
 }
 
-async function waitForBrightCameraFrame(video: HTMLVideoElement): Promise<void> {
-  if (video.readyState < 2) {
-    await new Promise<void>((resolve) => {
-      const done = () => resolve();
-      video.addEventListener('loadeddata', done, {once: true});
-      setTimeout(done, 1200);
-    });
-  }
+/** Draw the crisp blue-and-white MK channel logo in the top-left of a canvas */
+function drawMkWatermark(ctx: CanvasRenderingContext2D, width: number) {
+  const pad = Math.max(12, Math.round(width * 0.02));
+  const boxW = Math.max(44, Math.round(width * 0.07));
+  const boxH = Math.max(24, Math.round(boxW * 0.56));
+  const radius = Math.max(5, Math.round(boxH * 0.24));
 
-  // Wait for camera auto-exposure to settle so first recorded frame isn't dark
-  const probe = document.createElement('canvas');
-  probe.width = 32;
-  probe.height = 24;
-  const ctx = probe.getContext('2d');
-  const start = Date.now();
+  ctx.save();
+  // Rounded blue box with white border
+  ctx.beginPath();
+  ctx.roundRect(pad, pad, boxW, boxH, radius);
+  ctx.fillStyle = '#0B57D0';
+  ctx.fill();
+  ctx.lineWidth = Math.max(2, Math.round(boxH * 0.09));
+  ctx.strokeStyle = '#FFFFFF';
+  ctx.stroke();
 
-  while (Date.now() - start < 750) {
-    await new Promise((r) => setTimeout(r, 120));
-    if (ctx && video.videoWidth > 0) {
-      try {
-        ctx.drawImage(video, 0, 0, 32, 24);
-        const data = ctx.getImageData(0, 0, 32, 24).data;
-        let sum = 0;
-        for (let i = 0; i < data.length; i += 4) {
-          sum += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
-        }
-        const avgLum = sum / (32 * 24);
-        if (avgLum >= 28 && Date.now() - start >= 280) {
-          break;
-        }
-      } catch {
-        break;
-      }
+  // White bold "MK" letters
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = `800 ${Math.round(boxH * 0.54)}px "Plus Jakarta Sans", Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('MK', pad + boxW / 2, pad + boxH / 2 + 1);
+  ctx.restore();
+}
+
+async function getCameraAudioStream(): Promise<MediaStream> {
+  const attempts: MediaStreamConstraints[] = [
+    {
+      video: {facingMode: 'user', width: {ideal: 1280}, height: {ideal: 720}},
+      audio: {echoCancellation: true, noiseSuppression: true},
+    },
+    {video: true, audio: true},
+    {video: true},
+  ];
+  let lastErr: unknown = null;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (err) {
+      lastErr = err;
     }
   }
+  throw lastErr || new Error('Camera unavailable');
 }
 
 export function MediaRecorderWidget({
@@ -120,16 +128,19 @@ export function MediaRecorderWidget({
   onChangeUrl,
 }: MediaRecorderWidgetProps) {
   const [recording, setRecording] = useState(false);
-  const [preparing, setPreparing] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState('');
+  const [videoLiveReady, setVideoLiveReady] = useState(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<number | null>(null);
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasLoopRef = useRef<number | null>(null);
+  const compositeStreamRef = useRef<MediaStream | null>(null);
+  const bakedLogoRef = useRef(false);
 
   // Web Audio WAV capture refs
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -138,10 +149,18 @@ export function MediaRecorderWidget({
   const pcmChunksRef = useRef<Float32Array[]>([]);
   const usingWavRef = useRef(false);
 
-  const cleanupTracksAndTimers = () => {
+  const cleanupTracksAndTimers = useCallback(() => {
     if (timerRef.current) {
       clearInterval(timerRef.current);
       timerRef.current = null;
+    }
+    if (canvasLoopRef.current) {
+      clearInterval(canvasLoopRef.current);
+      canvasLoopRef.current = null;
+    }
+    if (compositeStreamRef.current) {
+      compositeStreamRef.current.getTracks().forEach((t) => t.stop());
+      compositeStreamRef.current = null;
     }
     if (processorRef.current) {
       try {
@@ -167,36 +186,55 @@ export function MediaRecorderWidget({
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     }
-  };
+    if (liveVideoRef.current) {
+      liveVideoRef.current.srcObject = null;
+    }
+    setVideoLiveReady(false);
+  }, []);
 
   useEffect(() => {
     return () => {
       cleanupTracksAndTimers();
     };
+  }, [cleanupTracksAndTimers]);
+
+  // Attach MediaStream cleanly whenever liveVideoRef mounts while recording
+  const attachVideoRef = useCallback((el: HTMLVideoElement | null) => {
+    liveVideoRef.current = el;
+    if (el && streamRef.current) {
+      el.muted = true;
+      el.defaultMuted = true;
+      el.playsInline = true;
+      el.autoplay = true;
+      if (el.srcObject !== streamRef.current) {
+        el.srcObject = streamRef.current;
+      }
+      el.play().catch(() => {});
+    }
   }, []);
 
-  // Ensure live video preview attaches immediately once the <video> element renders
-  useEffect(() => {
-    if ((recording || preparing) && mode === 'video' && liveVideoRef.current && streamRef.current) {
-      if (liveVideoRef.current.srcObject !== streamRef.current) {
-        liveVideoRef.current.srcObject = streamRef.current;
-        liveVideoRef.current.play().catch(() => {});
-      }
-    }
-  }, [recording, preparing, mode]);
-
-  const uploadRecordedBlob = async (blob: Blob, ext: string, mimeType: string) => {
+  const uploadRecordedBlob = async (
+    blob: Blob,
+    ext: string,
+    mimeType: string,
+    isMkBaked: boolean,
+  ) => {
     if (blob.size < 100) {
       setError('Enregistrement vide. Vérifiez votre microphone ou caméra et réessayez.');
       return;
     }
-    const file = new File([blob], `enregistrement-${mode}-${Date.now()}.${ext}`, {
+    const prefix = mode === 'video' && isMkBaked ? 'mk-video' : `enregistrement-${mode}`;
+    const file = new File([blob], `${prefix}-${Date.now()}.${ext}`, {
       type: mimeType,
     });
     setUploading(true);
     try {
       const uploaded = await uploadMediaFile(file);
-      onChangeUrl(uploaded.url);
+      const finalUrl =
+        mode === 'video' && isMkBaked && uploaded.url.startsWith('data:')
+          ? `${uploaded.url}#mk-baked`
+          : uploaded.url;
+      onChangeUrl(finalUrl);
     } catch (err) {
       setError(
         err instanceof Error
@@ -211,21 +249,18 @@ export function MediaRecorderWidget({
   const startRecording = async () => {
     setError('');
     usingWavRef.current = false;
+    bakedLogoRef.current = false;
 
     try {
-      const constraints: MediaStreamConstraints =
+      const stream =
         mode === 'video'
-          ? {
-              video: {width: {ideal: 1280}, height: {ideal: 720}, facingMode: 'user'},
+          ? await getCameraAudioStream()
+          : await navigator.mediaDevices.getUserMedia({
               audio: {echoCancellation: true, noiseSuppression: true},
-            }
-          : {audio: {echoCancellation: true, noiseSuppression: true}};
-
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+            });
       streamRef.current = stream;
 
       if (mode === 'audio') {
-        // Prefer universal PCM WAV capture so doctor voice messages play on every browser & device
         const AudioCtx =
           window.AudioContext ||
           (window as unknown as {webkitAudioContext?: typeof AudioContext})
@@ -244,7 +279,6 @@ export function MediaRecorderWidget({
               pcmChunksRef.current.push(new Float32Array(input));
             };
             source.connect(processor);
-            // Connect through zero-gain node so ScriptProcessor runs without echo feedback
             const silentGain = ctx.createGain();
             silentGain.gain.value = 0;
             processor.connect(silentGain);
@@ -267,16 +301,78 @@ export function MediaRecorderWidget({
         }
       }
 
+      // Mount the live video preview immediately so the user sees camera frames right away
+      setSeconds(0);
+      setVideoLiveReady(false);
+      setRecording(true);
+
       if (mode === 'video') {
-        setPreparing(true);
-        // Let React mount liveVideoRef & wait for auto-exposure brightness to stabilize
-        await new Promise((r) => setTimeout(r, 60));
-        if (liveVideoRef.current) {
-          liveVideoRef.current.srcObject = stream;
-          await liveVideoRef.current.play().catch(() => {});
-          await waitForBrightCameraFrame(liveVideoRef.current);
+        // Wait for live <video> element to attach and decode real camera frames
+        await new Promise<void>((resolve) => {
+          let tries = 0;
+          const check = () => {
+            tries += 1;
+            const vid = liveVideoRef.current;
+            if (vid && vid.srcObject !== stream) {
+              vid.muted = true;
+              vid.defaultMuted = true;
+              vid.playsInline = true;
+              vid.autoplay = true;
+              vid.srcObject = stream;
+              vid.play().catch(() => {});
+            }
+            if (vid && vid.readyState >= 2 && vid.videoWidth > 0) {
+              setVideoLiveReady(true);
+              resolve();
+              return;
+            }
+            if (tries >= 25) {
+              resolve();
+              return;
+            }
+            setTimeout(check, 80);
+          };
+          check();
+        });
+        // Brief pause for camera auto-exposure brightness to settle
+        await new Promise((r) => setTimeout(r, 260));
+      }
+
+      // Build recording stream: if video frames are live & captureStream is supported,
+      // composite the live camera + blue-and-white MK logo directly into the recorded video!
+      let recordStream: MediaStream = stream;
+      const vid = liveVideoRef.current;
+      if (
+        mode === 'video' &&
+        vid &&
+        vid.videoWidth > 0 &&
+        vid.videoHeight > 0 &&
+        typeof HTMLCanvasElement !== 'undefined' &&
+        typeof HTMLCanvasElement.prototype.captureStream === 'function'
+      ) {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 960 / Math.max(vid.videoWidth, vid.videoHeight));
+        canvas.width = Math.max(320, Math.round(vid.videoWidth * scale));
+        canvas.height = Math.max(240, Math.round(vid.videoHeight * scale));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          const drawFrame = () => {
+            if (vid.readyState >= 2 && vid.videoWidth > 0) {
+              ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+              drawMkWatermark(ctx, canvas.width);
+            }
+          };
+          drawFrame();
+          canvasLoopRef.current = window.setInterval(drawFrame, 33);
+          const canvasStream = canvas.captureStream(30);
+          const merged = new MediaStream([
+            ...canvasStream.getVideoTracks(),
+            ...stream.getAudioTracks(),
+          ]);
+          compositeStreamRef.current = merged;
+          recordStream = merged;
+          bakedLogoRef.current = true;
         }
-        setPreparing(false);
       }
 
       const preferredMime =
@@ -295,8 +391,8 @@ export function MediaRecorderWidget({
             ]);
 
       const recorder = preferredMime
-        ? new MediaRecorder(stream, {mimeType: preferredMime})
-        : new MediaRecorder(stream);
+        ? new MediaRecorder(recordStream, {mimeType: preferredMime})
+        : new MediaRecorder(recordStream);
 
       chunksRef.current = [];
       recorder.ondataavailable = (e) => {
@@ -309,24 +405,20 @@ export function MediaRecorderWidget({
           chunksRef.current[0]?.type ||
           preferredMime ||
           (mode === 'video' ? 'video/webm' : 'audio/webm');
-        const ext = extensionFromMime(
-          actualMime,
-          mode === 'video' ? 'webm' : 'webm',
-        );
+        const ext = extensionFromMime(actualMime, 'webm');
         const blob = new Blob(chunksRef.current, {type: actualMime});
+        const isBaked = bakedLogoRef.current;
         cleanupTracksAndTimers();
-        await uploadRecordedBlob(blob, ext, actualMime);
+        await uploadRecordedBlob(blob, ext, actualMime, isBaked);
       };
 
       recorder.start(250);
       mediaRecorderRef.current = recorder;
-      setSeconds(0);
-      setRecording(true);
       timerRef.current = window.setInterval(() => {
         setSeconds((s) => s + 1);
       }, 1000);
     } catch {
-      setPreparing(false);
+      setRecording(false);
       cleanupTracksAndTimers();
       setError(
         mode === 'video'
@@ -352,12 +444,14 @@ export function MediaRecorderWidget({
       }
       cleanupTracksAndTimers();
       const wavBlob = encodeWavFromFloat32(merged, sampleRate);
-      await uploadRecordedBlob(wavBlob, 'wav', 'audio/wav');
+      await uploadRecordedBlob(wavBlob, 'wav', 'audio/wav', false);
       return;
     }
 
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
+    } else {
+      cleanupTracksAndTimers();
     }
   };
 
@@ -400,11 +494,11 @@ export function MediaRecorderWidget({
             <button
               type="button"
               onClick={startRecording}
-              disabled={uploading || preparing}
+              disabled={uploading}
               className="px-3 py-1.5 bg-[#0B57D0] hover:bg-[#0842A0] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
               {mode === 'video' ? <Video className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-              {preparing ? 'Mise au point...' : 'Enregistrer'}
+              Enregistrer
             </button>
           ) : (
             <button
@@ -437,18 +531,31 @@ export function MediaRecorderWidget({
         </div>
       )}
 
-      {(recording || preparing) && mode === 'video' && (
-        <div className="relative rounded-lg overflow-hidden bg-slate-900">
+      {recording && mode === 'video' && (
+        <div className="relative rounded-xl overflow-hidden bg-slate-200 border border-slate-300 aspect-video">
           <video
-            ref={liveVideoRef}
+            ref={attachVideoRef}
             autoPlay
             muted
             playsInline
-            className="w-full max-h-52 object-cover"
+            onLoadedData={() => setVideoLiveReady(true)}
+            onPlaying={() => setVideoLiveReady(true)}
+            className="w-full h-full object-cover block"
           />
-          {preparing && (
-            <div className="absolute bottom-2 left-2 bg-slate-900/80 text-white text-[11px] font-semibold px-2.5 py-1 rounded-md">
-              Réglage luminosité caméra...
+
+          {/* Live Blue & White MK Logo in Top-Left */}
+          <div className="absolute top-3 left-3 z-20">
+            <MkChannelBadge />
+          </div>
+
+          <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5 bg-red-600 text-white text-[11px] font-bold px-2.5 py-1 rounded-full shadow">
+            <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+            REC {formatTimer(seconds)}
+          </div>
+
+          {!videoLiveReady && (
+            <div className="absolute inset-0 z-10 flex items-center justify-center bg-slate-100/90 text-xs font-semibold text-slate-700">
+              Activation de la caméra en cours...
             </div>
           )}
         </div>
@@ -462,7 +569,7 @@ export function MediaRecorderWidget({
 
       {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
 
-      {currentUrl && !recording && !preparing && (
+      {currentUrl && !recording && (
         <div className="flex flex-col gap-2 bg-white p-2.5 rounded-lg border border-slate-200">
           {mode === 'video' ? (
             <SafeVideoPlayer src={currentUrl} className="w-full" />

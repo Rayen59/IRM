@@ -200,6 +200,7 @@ export const api = {
     itemsToBring: string[];
     doctorNotes: string;
     handwrittenSignature: string;
+    signatureImageUrl?: string | null;
   }) =>
     apiRequest<{consultation: ConsultationSheet}>('/api/doctor/consultations', {
       method: 'POST',

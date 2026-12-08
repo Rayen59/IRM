@@ -158,6 +158,7 @@ export interface ConsultationSheet {
   itemsToBring: string[];
   doctorNotes: string;
   handwrittenSignature: string;
+  signatureImageUrl?: string | null;
   createdAt: string;
 }
 

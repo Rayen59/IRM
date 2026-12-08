@@ -1,5 +1,5 @@
-import {Lock, Mail, Phone, User, X} from 'lucide-react';
-import {useState, type FormEvent} from 'react';
+import {Eye, EyeOff, Lock, Mail, Phone, User, X} from 'lucide-react';
+import {useEffect, useState, type FormEvent} from 'react';
 import {api, setStoredToken} from '../lib/api';
 import type {AuthUser} from '../types/medical';
 
@@ -21,8 +21,17 @@ export function AuthModal({
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  // Sync active tab whenever modal opens with an explicit initialTab
+  useEffect(() => {
+    if (open) {
+      setTab(initialTab);
+      setError('');
+    }
+  }, [open, initialTab]);
 
   if (!open) return null;
 
@@ -32,14 +41,35 @@ export function AuthModal({
     setLoading(true);
     try {
       if (tab === 'login') {
-        const res = await api.login({email, password});
+        const res = await api.login({
+          email: email.trim(),
+          password,
+        });
         setStoredToken(res.token);
         onSuccess(res.user);
       } else {
-        const res = await api.register({name, email, phone, password});
+        const cleanName = name.trim();
+        const cleanEmail = email.trim();
+        const cleanPhone = phone.trim();
+        if (!cleanName) {
+          throw new Error('Veuillez saisir votre nom complet.');
+        }
+        if (cleanPhone.replace(/[\s\-().+]/g, '').length < 7) {
+          throw new Error('Veuillez saisir un numéro de téléphone valide (au moins 7 chiffres).');
+        }
+        if (password.length < 6) {
+          throw new Error('Le mot de passe doit contenir au moins 6 caractères.');
+        }
+        const res = await api.register({
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          password,
+        });
         setStoredToken(res.token);
         onSuccess(res.user);
       }
+      setPassword('');
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur de connexion.');
@@ -51,7 +81,7 @@ export function AuthModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
       <div className="w-full max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
-        {/* Top Modal Header matching reference screenshot */}
+        {/* Top Modal Header */}
         <div className="px-6 pt-6 pb-4">
           <div className="flex items-start justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -77,7 +107,7 @@ export function AuthModal({
             </button>
           </div>
 
-          {/* Two-tab switch matching reference screenshot */}
+          {/* Two-tab switch */}
           <div className="grid grid-cols-2 mt-5 border-b border-slate-200">
             <button
               type="button"
@@ -187,14 +217,22 @@ export function AuthModal({
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full pl-10 pr-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30 focus:border-[#0B57D0]"
+                placeholder="Minimum 6 caractères"
+                className="w-full pl-10 pr-10 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30 focus:border-[#0B57D0]"
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((s) => !s)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                title={showPassword ? 'Masquer' : 'Afficher'}
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
           </div>
 

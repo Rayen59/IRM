@@ -25,6 +25,7 @@ import {ImageLightboxModal} from './ImageLightboxModal';
 import {SafeAudioPlayer, SafeVideoPlayer} from './MediaPlayers';
 import {MediaRecorderWidget} from './MediaRecorderWidget';
 import {ReportModal, type ReportDraft} from './ReportModal';
+import {SignaturePad} from './SignaturePad';
 
 interface DoctorWorkspaceProps {
   user: AuthUser;
@@ -71,6 +72,7 @@ export function DoctorWorkspace({
   );
   const [doctorNotes, setDoctorNotes] = useState('');
   const [handwrittenSignature, setHandwrittenSignature] = useState(user.name);
+  const [signatureImageUrl, setSignatureImageUrl] = useState<string | null>(null);
   const [creatingSheet, setCreatingSheet] = useState(false);
   const [sheetError, setSheetError] = useState('');
 
@@ -150,10 +152,12 @@ export function DoctorWorkspace({
         itemsToBring,
         doctorNotes,
         handwrittenSignature,
+        signatureImageUrl,
       });
       onConsultationCreated(res.consultation);
       setSheetTarget(null);
       setDoctorNotes('');
+      setSignatureImageUrl(null);
       void onRefresh();
     } catch (err) {
       setSheetError(err instanceof Error ? err.message : 'Erreur lors de la création.');
@@ -270,6 +274,7 @@ export function DoctorWorkspace({
                           setSheetTarget(dossier);
                           setSheetError('');
                           setHandwrittenSignature(user.name);
+                          setSignatureImageUrl(null);
                         }}
                         className="px-3.5 py-1.5 bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold rounded-lg flex items-center gap-1.5 cursor-pointer"
                       >
@@ -632,27 +637,32 @@ export function DoctorWorkspace({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Consignes & Écriture du médecin sur la fiche
+                  Observations & Consignes médicales du médecin
                 </label>
                 <textarea
                   rows={3}
                   value={doctorNotes}
                   onChange={(e) => setDoctorNotes(e.target.value)}
-                  placeholder="Rédigez vos recommandations personnalisées..."
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl font-handwriting text-xl"
+                  placeholder="Rédigez vos recommandations personnalisées pour le rendez-vous..."
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
                 />
               </div>
 
+              <SignaturePad
+                value={signatureImageUrl}
+                onChange={setSignatureImageUrl}
+              />
+
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Signature manuscrite affichée sur la fiche
+                  Nom du médecin signataire (affiché sous la signature)
                 </label>
                 <input
                   type="text"
                   required
                   value={handwrittenSignature}
                   onChange={(e) => setHandwrittenSignature(e.target.value)}
-                  className="w-full px-3.5 py-2 border border-slate-300 rounded-xl font-handwriting text-2xl text-[#0B57D0]"
+                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl font-semibold text-black"
                 />
               </div>
 

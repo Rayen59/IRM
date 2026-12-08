@@ -21,271 +21,269 @@ export function downloadConsultationPdf(sheet: ConsultationSheet) {
     format: 'a4',
   });
 
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const margin = 15;
+  const pageWidth = doc.internal.pageSize.getWidth(); // 210mm
+  const pageHeight = doc.internal.pageSize.getHeight(); // 297mm
+  const margin = 16;
   const contentWidth = pageWidth - margin * 2;
-  let y = 0;
+  const issuedDate = new Date(sheet.createdAt).toLocaleDateString('fr-FR', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
 
-  // Top medical header bar
-  doc.setFillColor(11, 87, 208); // #0B57D0
-  doc.rect(0, 0, pageWidth, 36, 'F');
-
-  // Emerald bottom accent line under header
-  doc.setFillColor(5, 150, 105); // #059669
-  doc.rect(0, 36, pageWidth, 1.8, 'F');
-
-  // Monogram badge "DR"
+  // Pure white A4 background
   doc.setFillColor(255, 255, 255);
-  doc.roundedRect(margin, 8, 12, 12, 2.2, 2.2, 'F');
-  doc.setTextColor(11, 87, 208);
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(12);
-  doc.text('DR', margin + 6, 15.8, {align: 'center'});
+  doc.rect(0, 0, pageWidth, pageHeight, 'F');
 
-  // Clinic Title
-  doc.setTextColor(255, 255, 255);
+  // Black ink throughout
+  doc.setTextColor(0, 0, 0);
+  doc.setDrawColor(0, 0, 0);
+
+  let y = 18;
+
+  // --- HEADER ---
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(16.5);
-  doc.text('Dr.Med Rayen Bouazizi', margin + 16, 14);
+  doc.setFontSize(8.5);
+  doc.text('CABINET MÉDICAL OFFICIEL', margin, y);
+
+  doc.setFontSize(16);
+  doc.text('Dr.Med Rayen Bouazizi', margin, y + 7);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
-  doc.setTextColor(219, 234, 254);
-  doc.text('FICHE OFFICIELLE DE CONSULTATION RÉELLE EN CABINET', margin + 16, 20.5);
+  doc.text(`Spécialité : ${sheet.doctorCategory}`, margin, y + 13);
+  doc.text(sheet.clinicLocation, margin, y + 18.5);
 
-  doc.setFontSize(8.5);
-  doc.setTextColor(255, 255, 255);
-  doc.text(`Réf. Document : ${sheet.referenceCode}`, pageWidth - margin, 13.5, {
-    align: 'right',
+  // Right-side framed title
+  doc.setDrawColor(0, 0, 0);
+  doc.setLineWidth(0.5);
+  doc.rect(pageWidth - margin - 72, y - 3, 72, 9);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.2);
+  doc.text('FICHE DE CONSULTATION MÉDICALE', pageWidth - margin - 36, y + 2.8, {
+    align: 'center',
   });
-  doc.text(
-    `Émise le ${new Date(sheet.createdAt).toLocaleDateString('fr-FR')}`,
-    pageWidth - margin,
-    19.5,
-    {align: 'right'},
-  );
-  doc.setTextColor(167, 243, 208);
-  doc.setFont('helvetica', 'bold');
-  doc.text('STATUT : RENDEZ-VOUS CONFIRMÉ', pageWidth - margin, 26.5, {
-    align: 'right',
-  });
-
-  y = 46;
-
-  // Side-by-side cards: Practitioner & Patient/Appointment
-  const colGap = 6;
-  const colWidth = (contentWidth - colGap) / 2;
-  const cardHeight = 40;
-
-  // Left card: Practitioner
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(203, 213, 225);
-  doc.roundedRect(margin, y, colWidth, cardHeight, 2.5, 2.5, 'FD');
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(11, 87, 208);
-  doc.text('PRATICIEN & LIEU DE CONSULTATION', margin + 5, y + 7);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(15, 23, 42);
-  doc.text(sheet.doctorName, margin + 5, y + 14.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.setTextColor(11, 87, 208);
-  doc.text(`Spécialité : ${sheet.doctorCategory}`, margin + 5, y + 20.5);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  doc.setTextColor(71, 85, 105);
-  const locLines = doc.splitTextToSize(
-    `Lieu : ${sheet.clinicLocation}`,
-    colWidth - 10,
-  ) as string[];
-  doc.text(locLines.slice(0, 2), margin + 5, y + 26.5);
+  doc.text(`N° Référence : ${sheet.referenceCode}`, pageWidth - margin, y + 12.5, {
+    align: 'right',
+  });
+  doc.text(`Date d'émission : ${issuedDate}`, pageWidth - margin, y + 18, {
+    align: 'right',
+  });
 
-  // Right card: Patient & Appointment
-  const rightX = margin + colWidth + colGap;
-  doc.setFillColor(236, 253, 245);
-  doc.setDrawColor(167, 243, 208);
-  doc.roundedRect(rightX, y, colWidth, cardHeight, 2.5, 2.5, 'FD');
+  y += 24;
+  doc.setLineWidth(0.7);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 8;
 
+  // --- 2-COLUMN IDENTIFICATION TABLE ---
+  const boxH = 40;
+  const halfW = contentWidth / 2;
+
+  doc.setLineWidth(0.4);
+  doc.rect(margin, y, contentWidth, boxH);
+  doc.line(margin + halfW, y, margin + halfW, y + boxH);
+
+  // Left: Practitioner
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
-  doc.setTextColor(4, 120, 87);
-  doc.text('PATIENT & CONVOCATION', rightX + 5, y + 7);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.setTextColor(15, 23, 42);
-  doc.text(sheet.patientName, rightX + 5, y + 14.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(9.5);
-  doc.setTextColor(5, 150, 105);
-  const dateLines = doc.splitTextToSize(
-    `${formatFrenchDate(sheet.appointmentDate)} · ${sheet.appointmentTime}`,
-    colWidth - 10,
-  ) as string[];
-  doc.text(dateLines.slice(0, 2), rightX + 5, y + 20.5);
+  doc.setFontSize(9);
+  doc.text('1. PRATICIEN & ÉTABLISSEMENT', margin + 4, y + 6.5);
+  doc.setLineWidth(0.25);
+  doc.line(margin + 4, y + 8.5, margin + halfW - 4, y + 8.5);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.8);
-  doc.setTextColor(51, 65, 85);
-  doc.text(`Tél : ${sheet.patientPhone || 'Non précisé'}`, rightX + 5, y + 30);
-  const emailText = doc.splitTextToSize(
-    `E-mail : ${sheet.patientEmail || 'Non précisé'}`,
-    colWidth - 10,
+  doc.setFontSize(9.5);
+  doc.text(`Médecin : ${sheet.doctorName}`, margin + 4, y + 14.5);
+  doc.text(`Spécialité : ${sheet.doctorCategory}`, margin + 4, y + 20.5);
+  const locLines = doc.splitTextToSize(
+    `Lieu : ${sheet.clinicLocation}`,
+    halfW - 8,
   ) as string[];
-  doc.text(emailText[0] || '', rightX + 5, y + 35.5);
+  doc.text(locLines.slice(0, 2), margin + 4, y + 26.5);
 
-  y += cardHeight + 10;
-
-  // Section 2: Checklist Items to Bring
-  doc.setFillColor(11, 87, 208);
-  doc.rect(margin, y, 3, 5.5, 'F');
-  doc.setTextColor(15, 23, 42);
+  // Right: Patient & Appointment
+  const rightX = margin + halfW;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('PIÈCES & EXAMENS À APPORTER OBLIGATOIREMENT', margin + 6, y + 4.3);
-  y += 10;
+  doc.setFontSize(9);
+  doc.text('2. PATIENT & CONVOCATION', rightX + 4, y + 6.5);
+  doc.line(rightX + 4, y + 8.5, pageWidth - margin - 4, y + 8.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(`Patient : ${sheet.patientName}`, rightX + 4, y + 14.5);
+  doc.text(`Téléphone : ${sheet.patientPhone || 'Non précisé'}`, rightX + 4, y + 20);
+  const emailLines = doc.splitTextToSize(
+    `E-mail : ${sheet.patientEmail || 'Non précisé'}`,
+    halfW - 8,
+  ) as string[];
+  doc.text(emailLines[0] || '', rightX + 4, y + 25.5);
+
+  doc.setFont('helvetica', 'bold');
+  const rdvLines = doc.splitTextToSize(
+    `RDV : ${formatFrenchDate(sheet.appointmentDate)} à ${sheet.appointmentTime}`,
+    halfW - 8,
+  ) as string[];
+  doc.text(rdvLines.slice(0, 2), rightX + 4, y + 32.5);
+
+  y += boxH + 10;
+
+  // --- SECTION 3: ITEMS TO BRING ---
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text('3. PIÈCES ET EXAMENS À APPORTER LORS DE LA CONSULTATION', margin, y);
+  y += 2.5;
+  doc.setLineWidth(0.4);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 7;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
 
   if (sheet.itemsToBring.length === 0) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
-    doc.setTextColor(71, 85, 105);
     doc.text(
       'Aucun document spécifique exigé hormis votre pièce d’identité.',
-      margin + 4,
+      margin + 2,
       y,
     );
     y += 8;
   } else {
     sheet.itemsToBring.forEach((item, idx) => {
-      if (y > 245) {
+      if (y > 220) {
         doc.addPage();
+        doc.setFillColor(255, 255, 255);
+        doc.rect(0, 0, pageWidth, pageHeight, 'F');
+        doc.setTextColor(0, 0, 0);
+        doc.setDrawColor(0, 0, 0);
         y = 20;
       }
-      const wrapped = doc.splitTextToSize(item, contentWidth - 20) as string[];
-      const rowHeight = Math.max(9, wrapped.length * 5.2 + 4);
-
-      doc.setFillColor(248, 250, 252);
-      doc.setDrawColor(226, 232, 240);
-      doc.roundedRect(margin, y - 4, contentWidth, rowHeight, 1.8, 1.8, 'FD');
-
-      // Numbered badge
-      doc.setFillColor(11, 87, 208);
-      doc.roundedRect(margin + 3, y - 2.2, 5.5, 5.5, 1, 1, 'F');
-      doc.setTextColor(255, 255, 255);
+      // Square checkbox
+      doc.setLineWidth(0.35);
+      doc.rect(margin + 1, y - 3.3, 3.8, 3.8);
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(8.5);
-      doc.text(String(idx + 1), margin + 5.75, y + 1.6, {align: 'center'});
-
+      doc.text(`${idx + 1}.`, margin + 7.5, y);
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(10);
-      doc.setTextColor(30, 41, 59);
-      doc.text(wrapped, margin + 12, y + 1.5);
-
-      y += rowHeight + 2.5;
+      const wrapped = doc.splitTextToSize(item, contentWidth - 16) as string[];
+      doc.text(wrapped, margin + 14, y);
+      y += wrapped.length * 5.2 + 3;
     });
   }
 
   y += 6;
 
-  // Section 3: Doctor Notes & Instructions
-  if (y > 215) {
+  // --- SECTION 4: DOCTOR NOTES ---
+  if (y > 205) {
     doc.addPage();
+    doc.setFillColor(255, 255, 255);
+    doc.rect(0, 0, pageWidth, pageHeight, 'F');
+    doc.setTextColor(0, 0, 0);
+    doc.setDrawColor(0, 0, 0);
     y = 20;
   }
-  doc.setFillColor(5, 150, 105);
-  doc.rect(margin, y, 3, 5.5, 'F');
-  doc.setTextColor(15, 23, 42);
+
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('CONSIGNES & RECOMMANDATIONS PRÉ-CONSULTATION', margin + 6, y + 4.3);
-  y += 9;
+  doc.setFontSize(10);
+  doc.text('4. OBSERVATIONS, PRESCRIPTIONS ET CONSIGNES MÉDICALES', margin, y);
+  y += 2.5;
+  doc.setLineWidth(0.4);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 4;
 
   const notesText =
     sheet.doctorNotes ||
-    'Merci de vous présenter 10 minutes avant l’heure du rendez-vous avec l’ensemble de vos examens antérieurs.';
-  const noteLines = doc.splitTextToSize(notesText, contentWidth - 12) as string[];
-  const boxHeight = Math.max(24, noteLines.length * 5.8 + 12);
+    'Merci de vous présenter 10 minutes avant l’heure du rendez-vous muni(e) de l’ensemble des documents demandés ci-dessus.';
+  const noteLines = doc.splitTextToSize(notesText, contentWidth - 10) as string[];
+  const notesBoxH = Math.max(36, noteLines.length * 5.6 + 12);
 
-  doc.setFillColor(248, 250, 253);
-  doc.setDrawColor(191, 219, 254);
-  doc.roundedRect(margin, y, contentWidth, boxHeight, 2.5, 2.5, 'FD');
+  doc.setLineWidth(0.4);
+  doc.rect(margin, y, contentWidth, notesBoxH);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(10);
+  doc.text(noteLines, margin + 5, y + 8);
 
-  doc.setFont('times', 'italic');
-  doc.setFontSize(11.5);
-  doc.setTextColor(15, 23, 42);
-  doc.text(noteLines, margin + 6, y + 8.5);
-  y += boxHeight + 12;
-
-  // Section 4: Official Doctor Stamp & Signature
-  if (y > 240) {
-    doc.addPage();
-    y = 24;
-  }
-
-  const stampW = 86;
-  const stampH = 38;
-  const stampX = pageWidth - margin - stampW;
-
-  doc.setFillColor(248, 250, 255);
-  doc.setDrawColor(11, 87, 208);
-  doc.setLineWidth(0.5);
-  doc.roundedRect(stampX, y, stampW, stampH, 2.5, 2.5, 'FD');
+  // --- BOTTOM OF A4 PAGE: REAL SIGNATURE ---
+  const footerY = 236;
+  doc.setLineWidth(0.6);
+  doc.line(margin, footerY, pageWidth - margin, footerY);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.setTextColor(11, 87, 208);
-  doc.text('CACHET OFFICIEL & SIGNATURE DU MÉDECIN', stampX + stampW / 2, y + 6.5, {
+  doc.setFontSize(9);
+  doc.text(`Fait le ${issuedDate}`, margin, footerY + 7);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(
+    'Document médical officiel — À présenter le jour de la consultation.',
+    margin,
+    footerY + 12.5,
+  );
+  doc.text(`Référence : ${sheet.referenceCode}`, margin, footerY + 18);
+
+  // Right side: Doctor signature
+  const sigCenterX = pageWidth - margin - 34;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.text('SIGNATURE ET CACHET DU MÉDECIN', sigCenterX, footerY + 6.5, {
     align: 'center',
   });
 
-  doc.setDrawColor(203, 213, 225);
-  doc.line(stampX + 8, y + 9, stampX + stampW - 8, y + 9);
+  if (sheet.signatureImageUrl && sheet.signatureImageUrl.startsWith('data:image/')) {
+    try {
+      doc.addImage(
+        sheet.signatureImageUrl,
+        'PNG',
+        pageWidth - margin - 62,
+        footerY + 8,
+        56,
+        16,
+      );
+    } catch {
+      doc.setFont('times', 'italic');
+      doc.setFontSize(14);
+      doc.text(
+        sheet.handwrittenSignature || sheet.doctorName,
+        sigCenterX,
+        footerY + 19,
+        {align: 'center'},
+      );
+    }
+  } else {
+    doc.setFont('times', 'italic');
+    doc.setFontSize(14);
+    doc.text(
+      sheet.handwrittenSignature || sheet.doctorName,
+      sigCenterX,
+      footerY + 19,
+      {align: 'center'},
+    );
+  }
 
-  doc.setFont('times', 'italic');
-  doc.setFontSize(16);
-  doc.setTextColor(11, 87, 208);
-  doc.text(
-    sheet.handwrittenSignature || sheet.doctorName,
-    stampX + stampW / 2,
-    y + 21,
-    {align: 'center'},
-  );
+  doc.setLineWidth(0.35);
+  doc.line(pageWidth - margin - 66, footerY + 26, pageWidth - margin - 2, footerY + 26);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
-  doc.setTextColor(30, 41, 59);
-  doc.text(sheet.doctorName, stampX + stampW / 2, y + 29, {align: 'center'});
-
+  doc.text(sheet.doctorName, sigCenterX, footerY + 31, {align: 'center'});
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
-  doc.setTextColor(100, 116, 139);
-  doc.text(sheet.doctorCategory, stampX + stampW / 2, y + 34, {align: 'center'});
+  doc.text(sheet.doctorCategory, sigCenterX, footerY + 35.5, {align: 'center'});
 
-  // Footer on all pages
+  // Page footer
   const pageCount = doc.getNumberOfPages();
   for (let i = 1; i <= pageCount; i++) {
     doc.setPage(i);
-    doc.setDrawColor(226, 232, 240);
-    doc.line(margin, 279, pageWidth - margin, 279);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
-    doc.setTextColor(148, 163, 184);
+    doc.setTextColor(0, 0, 0);
     doc.text(
-      `Plateforme Dr.Med Rayen Bouazizi · Réf ${sheet.referenceCode} — Document officiel à présenter au cabinet`,
+      `Dr.Med Rayen Bouazizi · Fiche de Consultation A4 · Réf ${sheet.referenceCode}`,
       margin,
-      284.5,
+      287,
     );
-    doc.text(`Page ${i} / ${pageCount}`, pageWidth - margin, 284.5, {
+    doc.text(`Page ${i} / ${pageCount}`, pageWidth - margin, 287, {
       align: 'right',
     });
   }
 
-  doc.save(`Fiche-Consultation-${sheet.referenceCode}.pdf`);
+  doc.save(`Fiche-Consultation-A4-${sheet.referenceCode}.pdf`);
 }

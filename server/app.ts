@@ -166,26 +166,12 @@ async function saveDatabase(db: DatabaseSchema): Promise<void> {
   dbCache = db;
   await saveToRemoteKv(db);
 
-  if (IS_VERCEL) {
-    try {
-      ensureDirectories();
-      fs.writeFileSync(DB_FILE, JSON.stringify(db), 'utf-8');
-    } catch {
-      // Ignore ephemeral write failures
-    }
-    return;
+  try {
+    ensureDirectories();
+    fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf-8');
+  } catch {
+    // Ignore ephemeral write failures
   }
-
-  // Debounced async disk flush so HTTP responses return instantaneously (<1ms)
-  if (flushTimer) clearTimeout(flushTimer);
-  flushTimer = setTimeout(() => {
-    try {
-      ensureDirectories();
-      fs.writeFile(DB_FILE, JSON.stringify(db, null, 2), 'utf-8', () => {});
-    } catch {
-      // Ignore
-    }
-  }, 50);
 }
 
 function broadcastEvent(
@@ -1398,6 +1384,7 @@ export function createApiApp() {
       itemsToBring,
       doctorNotes,
       handwrittenSignature,
+      signatureImageUrl,
     } = req.body as {
       patientId?: string;
       dossierId?: string | null;
@@ -1407,6 +1394,7 @@ export function createApiApp() {
       itemsToBring?: string[];
       doctorNotes?: string;
       handwrittenSignature?: string;
+      signatureImageUrl?: string | null;
     };
 
     if (!patientId || !appointmentDate?.trim() || !appointmentTime?.trim()) {
@@ -1444,6 +1432,13 @@ export function createApiApp() {
       return;
     }
 
+    const cleanSignatureImg =
+      typeof signatureImageUrl === 'string' &&
+      signatureImageUrl.startsWith('data:image/') &&
+      signatureImageUrl.length < 500_000
+        ? signatureImageUrl
+        : null;
+
     const newSheet: ConsultationSheet = {
       id: `con-${crypto.randomUUID()}`,
       referenceCode: generateReferenceCode('CON'),
@@ -1463,6 +1458,7 @@ export function createApiApp() {
       itemsToBring: cleanItems,
       doctorNotes: (doctorNotes || '').trim(),
       handwrittenSignature: (handwrittenSignature || user.name).trim(),
+      signatureImageUrl: cleanSignatureImg,
       createdAt: new Date().toISOString(),
     };
 
