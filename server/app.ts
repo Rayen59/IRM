@@ -114,57 +114,227 @@ function loadDatabase(): DatabaseSchema {
   }
 }
 
-const KV_URL = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '';
+const KV_URL = (
+  process.env.KV_REST_API_URL ||
+  process.env.UPSTASH_REDIS_REST_URL ||
+  process.env.STORAGE_REST_API_URL ||
+  process.env.REDIS_REST_API_URL ||
+  process.env.VERCEL_KV_REST_API_URL ||
+  ''
+).replace(/\/+$/, '');
 const KV_TOKEN =
-  process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || '';
-const KV_KEY = 'rayen_med_db_v1';
+  process.env.KV_REST_API_TOKEN ||
+  process.env.UPSTASH_REDIS_REST_TOKEN ||
+  process.env.STORAGE_REST_API_TOKEN ||
+  process.env.REDIS_REST_API_TOKEN ||
+  process.env.VERCEL_KV_REST_API_TOKEN ||
+  '';
+const KV_ACCOUNTS_KEY = 'rayen_med_accounts_v1';
+const KV_CLINICAL_KEY = 'rayen_med_clinical_v1';
+const KV_LEGACY_KEY = 'rayen_med_db_v1';
 
-async function hydrateFromRemoteKv(): Promise<void> {
-  if (!KV_URL || !KV_TOKEN) return;
-  try {
-    const res = await fetch(`${KV_URL}/get/${KV_KEY}`, {
-      headers: {Authorization: `Bearer ${KV_TOKEN}`},
-    });
-    if (!res.ok) return;
-    const data = (await res.json()) as {result?: string | null};
-    if (data.result) {
-      const parsed = JSON.parse(data.result) as Partial<DatabaseSchema>;
-      dbCache = {
-        patients: Array.isArray(parsed.patients) ? parsed.patients : [],
-        doctors: Array.isArray(parsed.doctors) ? parsed.doctors : [],
-        dossiers: Array.isArray(parsed.dossiers) ? parsed.dossiers : [],
-        consultations: Array.isArray(parsed.consultations)
-          ? parsed.consultations
-          : [],
-        reports: Array.isArray(parsed.reports) ? parsed.reports : [],
-      };
-    } else if (!dbCache) {
-      dbCache = {patients: [], doctors: [], dossiers: [], consultations: [], reports: []};
-    }
-  } catch {
-    // Fallback to local /tmp or disk
-  }
+interface AccountsPayload {
+  patients: StoredPatient[];
+  doctors: StoredDoctor[];
 }
 
-async function saveToRemoteKv(db: DatabaseSchema): Promise<void> {
-  if (!KV_URL || !KV_TOKEN) return;
+interface ClinicalPayload {
+  dossiers: MedicalDossier[];
+  consultations: ConsultationSheet[];
+  reports: ModerationReport[];
+}
+
+function parseKvJson<T>(raw: unknown): T | null {
+  if (raw === null || raw === undefined) return null;
+  let current: unknown = raw;
+  let depth = 0;
+  while (typeof current === 'string' && depth < 4) {
+    try {
+      current = JSON.parse(current);
+    } catch {
+      return null;
+    }
+    depth += 1;
+  }
+  if (typeof current === 'object' && current !== null) {
+    return current as T;
+  }
+  return null;
+}
+
+async function kvCommand<T = unknown>(command: unknown[]): Promise<{ok: boolean; result: T | null}> {
+  if (!KV_URL || !KV_TOKEN) return {ok: false, result: null};
   try {
-    await fetch(`${KV_URL}/set/${KV_KEY}`, {
+    const res = await fetch(KV_URL, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${KV_TOKEN}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(JSON.stringify(db)),
+      body: JSON.stringify(command),
     });
+    if (res.ok) {
+      const data = (await res.json()) as {result?: T};
+      return {ok: true, result: data.result ?? null};
+    }
+  } catch {
+    // Fall through to REST path fallback
+  }
+
+  // Fallback for REST proxies supporting /get/:key and /set/:key
+  try {
+    const [op, key, val] = command;
+    if (op === 'GET' && typeof key === 'string') {
+      const res = await fetch(`${KV_URL}/get/${encodeURIComponent(key)}`, {
+        headers: {Authorization: `Bearer ${KV_TOKEN}`},
+      });
+      if (!res.ok) return {ok: false, result: null};
+      const data = (await res.json()) as {result?: T};
+      return {ok: true, result: data.result ?? null};
+    }
+    if (op === 'SET' && typeof key === 'string' && typeof val === 'string') {
+      const res = await fetch(`${KV_URL}/set/${encodeURIComponent(key)}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${KV_TOKEN}`,
+          'Content-Type': 'text/plain; charset=utf-8',
+        },
+        body: val,
+      });
+      return {ok: res.ok, result: null};
+    }
   } catch {
     // Ignore transient network error
   }
+  return {ok: false, result: null};
 }
 
-async function saveDatabase(db: DatabaseSchema): Promise<void> {
+async function hydrateFromRemoteKv(): Promise<void> {
+  if (!KV_URL || !KV_TOKEN) return;
+  try {
+    const mget = await kvCommand<Array<string | null>>([
+      'MGET',
+      KV_ACCOUNTS_KEY,
+      KV_CLINICAL_KEY,
+      KV_LEGACY_KEY,
+    ]);
+
+    let rawAccounts: string | null = null;
+    let rawClinical: string | null = null;
+    let rawLegacy: string | null = null;
+
+    if (mget.ok && Array.isArray(mget.result)) {
+      rawAccounts = mget.result[0] ?? null;
+      rawClinical = mget.result[1] ?? null;
+      rawLegacy = mget.result[2] ?? null;
+    } else {
+      const [accRes, clinRes, legRes] = await Promise.all([
+        kvCommand<string | null>(['GET', KV_ACCOUNTS_KEY]),
+        kvCommand<string | null>(['GET', KV_CLINICAL_KEY]),
+        kvCommand<string | null>(['GET', KV_LEGACY_KEY]),
+      ]);
+      if (!accRes.ok && !clinRes.ok && !legRes.ok) {
+        return;
+      }
+      rawAccounts = accRes.result;
+      rawClinical = clinRes.result;
+      rawLegacy = legRes.result;
+    }
+
+    const parsedAccounts = parseKvJson<Partial<AccountsPayload>>(rawAccounts);
+    const parsedClinical = parseKvJson<Partial<ClinicalPayload>>(rawClinical);
+    const parsedLegacy = parseKvJson<Partial<DatabaseSchema>>(rawLegacy);
+
+    const existing = dbCache || {
+      patients: [],
+      doctors: [],
+      dossiers: [],
+      consultations: [],
+      reports: [],
+    };
+
+    const nextPatients = Array.isArray(parsedAccounts?.patients)
+      ? parsedAccounts.patients
+      : Array.isArray(parsedLegacy?.patients)
+        ? parsedLegacy.patients
+        : existing.patients;
+
+    const nextDoctors = Array.isArray(parsedAccounts?.doctors)
+      ? parsedAccounts.doctors
+      : Array.isArray(parsedLegacy?.doctors)
+        ? parsedLegacy.doctors
+        : existing.doctors;
+
+    const nextDossiers = Array.isArray(parsedClinical?.dossiers)
+      ? parsedClinical.dossiers
+      : Array.isArray(parsedLegacy?.dossiers)
+        ? parsedLegacy.dossiers
+        : existing.dossiers;
+
+    const nextConsultations = Array.isArray(parsedClinical?.consultations)
+      ? parsedClinical.consultations
+      : Array.isArray(parsedLegacy?.consultations)
+        ? parsedLegacy.consultations
+        : existing.consultations;
+
+    const nextReports = Array.isArray(parsedClinical?.reports)
+      ? parsedClinical.reports
+      : Array.isArray(parsedLegacy?.reports)
+        ? parsedLegacy.reports
+        : existing.reports;
+
+    dbCache = {
+      patients: nextPatients,
+      doctors: nextDoctors,
+      dossiers: nextDossiers,
+      consultations: nextConsultations,
+      reports: nextReports,
+    };
+  } catch {
+    // Keep existing dbCache or fallback to /tmp
+  }
+}
+
+async function saveToRemoteKv(
+  db: DatabaseSchema,
+  scope: 'accounts' | 'clinical' | 'all' = 'all',
+): Promise<boolean> {
+  if (!KV_URL || !KV_TOKEN) return true;
+  let ok = true;
+  if (scope === 'accounts' || scope === 'all') {
+    const accountsPayload: AccountsPayload = {
+      patients: db.patients,
+      doctors: db.doctors,
+    };
+    const res = await kvCommand([
+      'SET',
+      KV_ACCOUNTS_KEY,
+      JSON.stringify(accountsPayload),
+    ]);
+    if (!res.ok) ok = false;
+  }
+  if (scope === 'clinical' || scope === 'all') {
+    const clinicalPayload: ClinicalPayload = {
+      dossiers: db.dossiers,
+      consultations: db.consultations,
+      reports: db.reports,
+    };
+    const res = await kvCommand([
+      'SET',
+      KV_CLINICAL_KEY,
+      JSON.stringify(clinicalPayload),
+    ]);
+    if (!res.ok) ok = false;
+  }
+  return ok;
+}
+
+async function saveDatabase(
+  db: DatabaseSchema,
+  scope: 'accounts' | 'clinical' | 'all' = 'all',
+): Promise<boolean> {
   dbCache = db;
-  await saveToRemoteKv(db);
+  const remoteOk = await saveToRemoteKv(db, scope);
 
   try {
     ensureDirectories();
@@ -172,6 +342,7 @@ async function saveDatabase(db: DatabaseSchema): Promise<void> {
   } catch {
     // Ignore ephemeral write failures
   }
+  return remoteOk;
 }
 
 function broadcastEvent(
@@ -341,9 +512,9 @@ export function createApiApp() {
   app.use(express.json({limit: '25mb'}));
 
   // Prevent CDN/browser caching of live API JSON and hydrate from remote KV when configured
-  app.use('/api', async (_req, res, next) => {
+  app.use('/api', async (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    if (KV_URL && KV_TOKEN) {
+    if (KV_URL && KV_TOKEN && req.path !== '/health') {
       await hydrateFromRemoteKv();
     }
     next();
@@ -528,9 +699,18 @@ export function createApiApp() {
       return;
     }
 
-    if (password.length < 6) {
+    const cleanPassword = password.trim();
+    if (cleanPassword.length < 6) {
       res.status(400).json({
         error: 'Le mot de passe doit contenir au moins 6 caractères.',
+      });
+      return;
+    }
+
+    if (IS_VERCEL && (!KV_URL || !KV_TOKEN)) {
+      res.status(503).json({
+        error:
+          "Base de données non configurée sur Vercel : ajoutez Upstash Redis / Vercel KV (KV_REST_API_URL et KV_REST_API_TOKEN) dans les variables d'environnement de votre projet Vercel pour enregistrer les comptes.",
       });
       return;
     }
@@ -539,8 +719,8 @@ export function createApiApp() {
 
     if (
       normEmail === SUPER_ADMIN_EMAIL ||
-      db.patients.some((p) => p.normalizedEmail === normEmail) ||
-      db.doctors.some((d) => d.normalizedEmail === normEmail)
+      db.patients.some((p) => (p.normalizedEmail || normalizeEmail(p.email)) === normEmail) ||
+      db.doctors.some((d) => (d.normalizedEmail || normalizeEmail(d.email)) === normEmail)
     ) {
       res.status(409).json({
         error:
@@ -549,7 +729,7 @@ export function createApiApp() {
       return;
     }
 
-    if (db.patients.some((p) => p.normalizedPhone === normPhone)) {
+    if (db.patients.some((p) => (p.normalizedPhone || normalizePhone(p.phone)) === normPhone)) {
       res.status(409).json({
         error:
           'Ce numéro de téléphone est déjà enregistré sur la plateforme. Unicité requise pour garantir votre sécurité.',
@@ -564,13 +744,21 @@ export function createApiApp() {
       normalizedEmail: normEmail,
       phone: phone.trim(),
       normalizedPhone: normPhone,
-      passwordHash: hashPassword(password),
+      passwordHash: hashPassword(cleanPassword),
       status: 'active',
       createdAt: new Date().toISOString(),
     };
 
     db.patients.push(newPatient);
-    await saveDatabase(db);
+    const saved = await saveDatabase(db, 'accounts');
+    if (!saved) {
+      db.patients.pop();
+      res.status(503).json({
+        error:
+          "Erreur de sauvegarde distante sur Vercel : impossible d'enregistrer votre compte.",
+      });
+      return;
+    }
 
     const authUser: AuthUser = {
       id: newPatient.id,
@@ -658,6 +846,13 @@ export function createApiApp() {
         (trimmedPassword !== password &&
           verifyPassword(trimmedPassword, patient.passwordHash)));
     if (!patient || !patientPasswordMatches) {
+      if (!patient && IS_VERCEL && (!KV_URL || !KV_TOKEN)) {
+        res.status(503).json({
+          error:
+            "Base de données non configurée sur Vercel : connectez Upstash Redis / Vercel KV (KV_REST_API_URL et KV_REST_API_TOKEN) pour enregistrer et retrouver les comptes.",
+        });
+        return;
+      }
       res
         .status(401)
         .json({error: 'Adresse e-mail ou mot de passe incorrect.'});
@@ -763,13 +958,21 @@ export function createApiApp() {
       return;
     }
 
+    if (IS_VERCEL && (!KV_URL || !KV_TOKEN)) {
+      res.status(503).json({
+        error:
+          "Base de données non configurée sur Vercel : ajoutez Upstash Redis / Vercel KV (KV_REST_API_URL et KV_REST_API_TOKEN) dans les variables d'environnement Vercel pour sauvegarder les comptes médecins.",
+      });
+      return;
+    }
+
     const normEmail = normalizeEmail(email);
     const db = loadDatabase();
 
     if (
       normEmail === SUPER_ADMIN_EMAIL ||
-      db.patients.some((p) => p.normalizedEmail === normEmail) ||
-      db.doctors.some((d) => d.normalizedEmail === normEmail)
+      db.patients.some((p) => (p.normalizedEmail || normalizeEmail(p.email)) === normEmail) ||
+      db.doctors.some((d) => (d.normalizedEmail || normalizeEmail(d.email)) === normEmail)
     ) {
       res.status(409).json({
         error: "Cette adresse e-mail est déjà utilisée sur la plateforme.",
@@ -790,7 +993,15 @@ export function createApiApp() {
     };
 
     db.doctors.push(newDoctor);
-    await saveDatabase(db);
+    const saved = await saveDatabase(db, 'accounts');
+    if (!saved) {
+      db.doctors.pop();
+      res.status(503).json({
+        error:
+          "Erreur de sauvegarde distante sur Vercel : impossible d'enregistrer le compte médecin.",
+      });
+      return;
+    }
 
     broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
 
@@ -829,7 +1040,7 @@ export function createApiApp() {
       doctor.plainPassword = password.trim();
     }
 
-    await saveDatabase(db);
+    await saveDatabase(db, 'accounts');
     broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
 
     res.json({
@@ -854,7 +1065,7 @@ export function createApiApp() {
       return;
     }
     db.doctors.splice(index, 1);
-    await saveDatabase(db);
+    await saveDatabase(db, 'accounts');
     broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
     res.json({ok: true});
   });
@@ -888,7 +1099,7 @@ export function createApiApp() {
     }
 
     patient.status = status;
-    await saveDatabase(db);
+    await saveDatabase(db, 'accounts');
     broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
 
     res.json({
@@ -912,7 +1123,7 @@ export function createApiApp() {
       return;
     }
     db.patients.splice(index, 1);
-    await saveDatabase(db);
+    await saveDatabase(db, 'accounts');
     broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
     res.json({ok: true});
   });
@@ -1007,7 +1218,7 @@ export function createApiApp() {
     }
     report.updatedAt = new Date().toISOString();
 
-    await saveDatabase(db);
+    await saveDatabase(db, 'clinical');
     broadcastEvent('sync', {scope: 'admin'}, (u) => u.role === 'admin');
     res.json({
       report: {
@@ -1162,7 +1373,7 @@ export function createApiApp() {
     };
 
     db.reports.push(newReport);
-    await saveDatabase(db);
+    await saveDatabase(db, 'clinical');
 
     broadcastEvent('sync', {scope: 'admin', reportId: newReport.id}, (u) => u.role === 'admin');
     res.status(201).json({report: newReport});
@@ -1251,7 +1462,7 @@ export function createApiApp() {
     };
 
     db.dossiers.push(newDossier);
-    await saveDatabase(db);
+    await saveDatabase(db, 'clinical');
 
     // Instant real-time broadcast to doctors in this category, the patient, and admin
     broadcastEvent(
@@ -1374,7 +1585,7 @@ export function createApiApp() {
       dossier.responses.push(newResponse);
       dossier.status = status || 'traite';
       dossier.updatedAt = new Date().toISOString();
-      await saveDatabase(db);
+      await saveDatabase(db, 'clinical');
 
       // Instant push to that specific patient & category doctors
       broadcastEvent(
@@ -1500,7 +1711,7 @@ export function createApiApp() {
       }
     }
 
-    await saveDatabase(db);
+    await saveDatabase(db, 'clinical');
 
     broadcastEvent(
       'sync',
