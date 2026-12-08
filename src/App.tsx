@@ -174,6 +174,7 @@ export default function App() {
   const deletedDoctorIdsRef = useRef<Set<string>>(new Set());
   const capsRef = useRef<ServerCapabilities>({persistent: true, realtime: false});
   const inFlightRef = useRef<Promise<void> | null>(null);
+  const inFlightKeyRef = useRef<string>('');
 
   const setIfChanged = useCallback(
     <T,>(key: string, value: T, setter: (v: T) => void) => {
@@ -189,7 +190,8 @@ export default function App() {
 
   const loadRoleData = useCallback(
     async (currentUser: AuthUser, forcePersistentMode?: boolean) => {
-      if (inFlightRef.current) {
+      const userKey = `${currentUser.role}:${currentUser.id}`;
+      if (inFlightRef.current && inFlightKeyRef.current === userKey) {
         return inFlightRef.current;
       }
 
@@ -336,10 +338,13 @@ export default function App() {
         } catch {
           // Ignore transient refresh errors without wiping displayed state
         } finally {
-          inFlightRef.current = null;
+          if (inFlightKeyRef.current === userKey) {
+            inFlightRef.current = null;
+          }
         }
       })();
 
+      inFlightKeyRef.current = userKey;
       inFlightRef.current = task;
       return task;
     },
@@ -371,6 +376,12 @@ export default function App() {
         const res = await api.me();
         if (!active) return;
         setUser(res.user);
+        setActiveTab((prev) => {
+          if (prev !== 'atlas3d') return prev;
+          if (res.user.role === 'admin') return 'admin';
+          if (res.user.role === 'doctor') return 'doctor_dossiers';
+          return 'patient_dossiers';
+        });
         await loadRoleData(res.user, caps.persistent);
       } catch {
         if (!active) return;
@@ -617,10 +628,12 @@ export default function App() {
   );
 
   const handleAuthSuccess = (loggedInUser: AuthUser) => {
+    mutationEpochRef.current += 1;
+    inFlightRef.current = null;
+    inFlightKeyRef.current = '';
     lastDigestRef.current = {};
     deletedDoctorIdsRef.current.clear();
     setUser(loggedInUser);
-    void loadRoleData(loggedInUser);
     if (loggedInUser.role === 'admin') {
       setActiveTab('admin');
     } else if (loggedInUser.role === 'doctor') {
@@ -628,10 +641,14 @@ export default function App() {
     } else {
       setActiveTab('patient_dossiers');
     }
+    void loadRoleData(loggedInUser);
   };
 
   const handleLogout = async () => {
     await api.logout().catch(() => {});
+    mutationEpochRef.current += 1;
+    inFlightRef.current = null;
+    inFlightKeyRef.current = '';
     setStoredToken(null);
     lastDigestRef.current = {};
     deletedDoctorIdsRef.current.clear();

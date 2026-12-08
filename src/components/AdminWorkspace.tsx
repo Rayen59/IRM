@@ -130,18 +130,28 @@ export function AdminWorkspace({
     e.preventDefault();
     setError('');
     setSuccessMsg('');
+    const cleanName = name.trim();
+    const cleanEmail = email.trim();
+    const cleanPassword = password.trim();
+    if (!cleanName || !cleanEmail) {
+      setError('Veuillez saisir le nom et l’adresse e-mail du médecin.');
+      return;
+    }
+    if (cleanPassword.length < 6) {
+      setError('Le mot de passe du médecin doit contenir au moins 6 caractères.');
+      return;
+    }
     setCreating(true);
     try {
-      const cleanName = name.trim();
       const res = await api.createDoctor({
         name: /^dr\.?\s*/i.test(cleanName) ? cleanName : `Dr. ${cleanName}`,
         category,
-        email: email.trim(),
-        password,
+        email: cleanEmail,
+        password: cleanPassword,
       });
       onDoctorCreated(res.doctor);
       setSuccessMsg(
-        `Compte créé pour ${res.doctor.name} (${res.doctor.category}). Ses identifiants sont enregistrés ci-dessous pour envoi et contrôle.`,
+        `Compte créé pour ${res.doctor.name} (${res.doctor.category}) — E-mail : ${res.doctor.email} · Mot de passe : ${res.doctor.plainPassword || cleanPassword}`,
       );
       setName('');
       setEmail('');
@@ -269,6 +279,12 @@ export function AdminWorkspace({
     const text = `Accès Médecin — Dr.Med Rayen Bouazizi\nNom : ${doc.name}\nCatégorie : ${doc.category}\nE-mail : ${doc.email}\nMot de passe : ${doc.plainPassword || ''}`;
     navigator.clipboard.writeText(text).catch(() => {});
     setCopiedId(doc.id);
+    setTimeout(() => setCopiedId(null), 2000);
+  };
+
+  const copySingleValue = (key: string, value: string) => {
+    navigator.clipboard.writeText(value).catch(() => {});
+    setCopiedId(key);
     setTimeout(() => setCopiedId(null), 2000);
   };
 
@@ -660,7 +676,43 @@ export function AdminWorkspace({
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => copySingleValue(`${doc.id}-email`, doc.email)}
+                          className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedId === `${doc.id}-email` ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-600" /> E-mail copié
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" /> Copier e-mail
+                            </>
+                          )}
+                        </button>
+
+                        {doc.plainPassword && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              copySingleValue(`${doc.id}-pwd`, doc.plainPassword || '')
+                            }
+                            className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                          >
+                            {copiedId === `${doc.id}-pwd` ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-600" /> Mot de passe copié
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" /> Copier mot de passe
+                              </>
+                            )}
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           onClick={() => copyCredentials(doc)}
@@ -672,7 +724,7 @@ export function AdminWorkspace({
                             </>
                           ) : (
                             <>
-                              <Copy className="w-3.5 h-3.5" /> Copier accès
+                              <Copy className="w-3.5 h-3.5" /> Tout copier
                             </>
                           )}
                         </button>

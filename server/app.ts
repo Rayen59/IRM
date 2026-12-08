@@ -406,6 +406,9 @@ export function createApiApp() {
           category: doctor.category,
         };
       }
+      if (!IS_VERCEL || (KV_URL && KV_TOKEN)) {
+        return null;
+      }
     }
 
     if (user.role === 'patient') {
@@ -420,6 +423,9 @@ export function createApiApp() {
           email: patient.email,
           phone: patient.phone,
         };
+      }
+      if (!IS_VERCEL || (KV_URL && KV_TOKEN)) {
+        return null;
       }
     }
 
@@ -589,10 +595,11 @@ export function createApiApp() {
     }
 
     const normEmail = normalizeEmail(email);
+    const trimmedPassword = password.trim();
 
     // 1. Super Admin
     if (normEmail === SUPER_ADMIN_EMAIL) {
-      if (password !== SUPER_ADMIN_PASSWORD) {
+      if (password !== SUPER_ADMIN_PASSWORD && trimmedPassword !== SUPER_ADMIN_PASSWORD) {
         res.status(401).json({error: 'Identifiants administrateur incorrects.'});
         return;
       }
@@ -610,7 +617,9 @@ export function createApiApp() {
     const db = loadDatabase();
 
     // 2. Doctor
-    const doctor = db.doctors.find((d) => d.normalizedEmail === normEmail);
+    const doctor = db.doctors.find(
+      (d) => (d.normalizedEmail || normalizeEmail(d.email)) === normEmail,
+    );
     if (doctor) {
       if (doctor.status === 'suspended') {
         res.status(403).json({
@@ -619,7 +628,11 @@ export function createApiApp() {
         });
         return;
       }
-      if (!verifyPassword(password, doctor.passwordHash)) {
+      const passwordMatches =
+        verifyPassword(password, doctor.passwordHash) ||
+        (trimmedPassword !== password &&
+          verifyPassword(trimmedPassword, doctor.passwordHash));
+      if (!passwordMatches) {
         res.status(401).json({error: 'Mot de passe incorrect.'});
         return;
       }
@@ -636,8 +649,15 @@ export function createApiApp() {
     }
 
     // 3. Patient
-    const patient = db.patients.find((p) => p.normalizedEmail === normEmail);
-    if (!patient || !verifyPassword(password, patient.passwordHash)) {
+    const patient = db.patients.find(
+      (p) => (p.normalizedEmail || normalizeEmail(p.email)) === normEmail,
+    );
+    const patientPasswordMatches =
+      patient &&
+      (verifyPassword(password, patient.passwordHash) ||
+        (trimmedPassword !== password &&
+          verifyPassword(trimmedPassword, patient.passwordHash)));
+    if (!patient || !patientPasswordMatches) {
       res
         .status(401)
         .json({error: 'Adresse e-mail ou mot de passe incorrect.'});
@@ -735,6 +755,14 @@ export function createApiApp() {
       return;
     }
 
+    const cleanPassword = password.trim();
+    if (cleanPassword.length < 6) {
+      res.status(400).json({
+        error: 'Le mot de passe du médecin doit contenir au moins 6 caractères.',
+      });
+      return;
+    }
+
     const normEmail = normalizeEmail(email);
     const db = loadDatabase();
 
@@ -756,8 +784,8 @@ export function createApiApp() {
       normalizedEmail: normEmail,
       category,
       status: 'active',
-      passwordHash: hashPassword(password),
-      plainPassword: password,
+      passwordHash: hashPassword(cleanPassword),
+      plainPassword: cleanPassword,
       createdAt: new Date().toISOString(),
     };
 

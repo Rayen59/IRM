@@ -69,7 +69,11 @@ export function AuthModal({
         setStoredToken(res.token);
         onSuccess(res.user);
       }
+      setName('');
+      setEmail('');
+      setPhone('');
       setPassword('');
+      setShowPassword(false);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur de connexion.');
@@ -219,10 +223,10 @@ export function AuthModal({
               <input
                 type={showPassword ? 'text' : 'password'}
                 required
-                minLength={6}
+                minLength={tab === 'register' ? 6 : 1}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Minimum 6 caractères"
+                placeholder={tab === 'register' ? 'Minimum 6 caractères' : 'Votre mot de passe'}
                 className="w-full pl-10 pr-10 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0B57D0]/30 focus:border-[#0B57D0]"
               />
               <button
