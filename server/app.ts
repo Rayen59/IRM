@@ -1,8 +1,10 @@
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
+import Redis from 'ioredis';
 import multer from 'multer';
 import path from 'path';
+import pg from 'pg';
 import type {
   AccountStatus,
   AuthUser,
@@ -114,21 +116,6 @@ function loadDatabase(): DatabaseSchema {
   }
 }
 
-const KV_URL = (
-  process.env.KV_REST_API_URL ||
-  process.env.UPSTASH_REDIS_REST_URL ||
-  process.env.STORAGE_REST_API_URL ||
-  process.env.REDIS_REST_API_URL ||
-  process.env.VERCEL_KV_REST_API_URL ||
-  ''
-).replace(/\/+$/, '');
-const KV_TOKEN =
-  process.env.KV_REST_API_TOKEN ||
-  process.env.UPSTASH_REDIS_REST_TOKEN ||
-  process.env.STORAGE_REST_API_TOKEN ||
-  process.env.REDIS_REST_API_TOKEN ||
-  process.env.VERCEL_KV_REST_API_TOKEN ||
-  '';
 const KV_ACCOUNTS_KEY = 'rayen_med_accounts_v1';
 const KV_CLINICAL_KEY = 'rayen_med_clinical_v1';
 const KV_LEGACY_KEY = 'rayen_med_db_v1';
@@ -142,6 +129,174 @@ interface ClinicalPayload {
   dossiers: MedicalDossier[];
   consultations: ConsultationSheet[];
   reports: ModerationReport[];
+}
+
+interface RestKvConfig {
+  url: string;
+  token: string;
+}
+
+const {Pool} = pg;
+let redisClient: Redis | null = null;
+let redisClientUrl = '';
+let pgPool: pg.Pool | null = null;
+let pgPoolUrl = '';
+let pgTablePromise: Promise<void> | null = null;
+
+function resolveRestKvConfig(): RestKvConfig | null {
+  const knownPairs: Array<[string | undefined, string | undefined]> = [
+    [process.env.KV_REST_API_URL, process.env.KV_REST_API_TOKEN],
+    [process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN],
+    [process.env.STORAGE_REST_API_URL, process.env.STORAGE_REST_API_TOKEN],
+    [process.env.REDIS_REST_API_URL, process.env.REDIS_REST_API_TOKEN],
+    [process.env.VERCEL_KV_REST_API_URL, process.env.VERCEL_KV_REST_API_TOKEN],
+  ];
+  for (const [rawUrl, rawToken] of knownPairs) {
+    const url = (rawUrl || '').trim().replace(/\/+$/, '');
+    const token = (rawToken || '').trim();
+    if (url.startsWith('http') && token) {
+      return {url, token};
+    }
+  }
+
+  // Scan custom Vercel Marketplace prefixes (e.g. <PREFIX>_REST_API_URL / <PREFIX>_REST_API_TOKEN)
+  for (const key of Object.keys(process.env)) {
+    if (!key.endsWith('_REST_API_URL')) continue;
+    const prefix = key.slice(0, -'_REST_API_URL'.length);
+    const url = (process.env[key] || '').trim().replace(/\/+$/, '');
+    const token = (process.env[`${prefix}_REST_API_TOKEN`] || '').trim();
+    if (url.startsWith('http') && token) {
+      return {url, token};
+    }
+  }
+  return null;
+}
+
+function resolveRedisTcpUrl(): string {
+  const known = [
+    process.env.REDIS_URL,
+    process.env.KV_URL,
+    process.env.UPSTASH_REDIS_URL,
+    process.env.REDIS_TLS_URL,
+    process.env.STORAGE_REDIS_URL,
+  ];
+  for (const candidate of known) {
+    const val = (candidate || '').trim();
+    if (val.startsWith('redis://') || val.startsWith('rediss://')) {
+      return val;
+    }
+  }
+  for (const key of Object.keys(process.env)) {
+    if (!key.endsWith('_REDIS_URL') && !key.endsWith('_KV_URL')) continue;
+    const val = (process.env[key] || '').trim();
+    if (val.startsWith('redis://') || val.startsWith('rediss://')) {
+      return val;
+    }
+  }
+  return '';
+}
+
+function resolvePostgresUrl(): string {
+  const known = [
+    process.env.POSTGRES_URL,
+    process.env.DATABASE_URL,
+    process.env.POSTGRES_PRISMA_URL,
+    process.env.POSTGRES_URL_NON_POOLING,
+    process.env.NEON_DATABASE_URL,
+    process.env.SUPABASE_DB_URL,
+    process.env.STORAGE_POSTGRES_URL,
+    process.env.STORAGE_DATABASE_URL,
+  ];
+  for (const candidate of known) {
+    const val = (candidate || '').trim();
+    if (val.startsWith('postgres://') || val.startsWith('postgresql://')) {
+      return val;
+    }
+  }
+  for (const key of Object.keys(process.env)) {
+    if (
+      !key.endsWith('_POSTGRES_URL') &&
+      !key.endsWith('_DATABASE_URL') &&
+      !key.endsWith('_PRISMA_URL') &&
+      !key.endsWith('_URL_NON_POOLING')
+    ) {
+      continue;
+    }
+    const val = (process.env[key] || '').trim();
+    if (val.startsWith('postgres://') || val.startsWith('postgresql://')) {
+      return val;
+    }
+  }
+  return '';
+}
+
+function getRemoteBackendKind(): 'rest' | 'redis' | 'postgres' | null {
+  if (resolveRestKvConfig()) return 'rest';
+  if (resolveRedisTcpUrl()) return 'redis';
+  if (resolvePostgresUrl()) return 'postgres';
+  return null;
+}
+
+function hasRemoteDb(): boolean {
+  return getRemoteBackendKind() !== null;
+}
+
+function getRedisClient(): Redis | null {
+  const url = resolveRedisTcpUrl();
+  if (!url) return null;
+  if (redisClient && redisClientUrl === url) return redisClient;
+
+  redisClientUrl = url;
+  redisClient = new Redis(url, {
+    maxRetriesPerRequest: 2,
+    connectTimeout: 5000,
+    lazyConnect: true,
+    tls: url.startsWith('rediss://') ? {rejectUnauthorized: false} : undefined,
+  });
+  redisClient.on('error', () => {
+    // Handled by caller try/catch without crashing Node
+  });
+  return redisClient;
+}
+
+function getPgPool(): pg.Pool | null {
+  const url = resolvePostgresUrl();
+  if (!url) return null;
+  if (pgPool && pgPoolUrl === url) return pgPool;
+
+  pgPoolUrl = url;
+  pgTablePromise = null;
+  const isLocal = url.includes('localhost') || url.includes('127.0.0.1');
+  pgPool = new Pool({
+    connectionString: url,
+    max: 3,
+    connectionTimeoutMillis: 6000,
+    idleTimeoutMillis: 10000,
+    ssl: isLocal ? false : {rejectUnauthorized: false},
+  });
+  pgPool.on('error', () => {
+    // Prevent unhandled pool error events
+  });
+  return pgPool;
+}
+
+async function ensurePgTable(pool: pg.Pool): Promise<void> {
+  if (!pgTablePromise) {
+    pgTablePromise = pool
+      .query(
+        `CREATE TABLE IF NOT EXISTS rayen_med_kv (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )`,
+      )
+      .then(() => undefined)
+      .catch((err) => {
+        pgTablePromise = null;
+        throw err;
+      });
+  }
+  return pgTablePromise;
 }
 
 function parseKvJson<T>(raw: unknown): T | null {
@@ -163,12 +318,13 @@ function parseKvJson<T>(raw: unknown): T | null {
 }
 
 async function kvCommand<T = unknown>(command: unknown[]): Promise<{ok: boolean; result: T | null}> {
-  if (!KV_URL || !KV_TOKEN) return {ok: false, result: null};
+  const cfg = resolveRestKvConfig();
+  if (!cfg) return {ok: false, result: null};
   try {
-    const res = await fetch(KV_URL, {
+    const res = await fetch(cfg.url, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${KV_TOKEN}`,
+        Authorization: `Bearer ${cfg.token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(command),
@@ -185,18 +341,18 @@ async function kvCommand<T = unknown>(command: unknown[]): Promise<{ok: boolean;
   try {
     const [op, key, val] = command;
     if (op === 'GET' && typeof key === 'string') {
-      const res = await fetch(`${KV_URL}/get/${encodeURIComponent(key)}`, {
-        headers: {Authorization: `Bearer ${KV_TOKEN}`},
+      const res = await fetch(`${cfg.url}/get/${encodeURIComponent(key)}`, {
+        headers: {Authorization: `Bearer ${cfg.token}`},
       });
       if (!res.ok) return {ok: false, result: null};
       const data = (await res.json()) as {result?: T};
       return {ok: true, result: data.result ?? null};
     }
     if (op === 'SET' && typeof key === 'string' && typeof val === 'string') {
-      const res = await fetch(`${KV_URL}/set/${encodeURIComponent(key)}`, {
+      const res = await fetch(`${cfg.url}/set/${encodeURIComponent(key)}`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${KV_TOKEN}`,
+          Authorization: `Bearer ${cfg.token}`,
           'Content-Type': 'text/plain; charset=utf-8',
         },
         body: val,
@@ -209,41 +365,121 @@ async function kvCommand<T = unknown>(command: unknown[]): Promise<{ok: boolean;
   return {ok: false, result: null};
 }
 
-async function hydrateFromRemoteKv(): Promise<void> {
-  if (!KV_URL || !KV_TOKEN) return;
-  try {
+async function remoteGetKeys(): Promise<{
+  ok: boolean;
+  accountsRaw: string | null;
+  clinicalRaw: string | null;
+  legacyRaw: string | null;
+}> {
+  const kind = getRemoteBackendKind();
+  if (!kind) {
+    return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
+  }
+
+  if (kind === 'rest') {
     const mget = await kvCommand<Array<string | null>>([
       'MGET',
       KV_ACCOUNTS_KEY,
       KV_CLINICAL_KEY,
       KV_LEGACY_KEY,
     ]);
-
-    let rawAccounts: string | null = null;
-    let rawClinical: string | null = null;
-    let rawLegacy: string | null = null;
-
     if (mget.ok && Array.isArray(mget.result)) {
-      rawAccounts = mget.result[0] ?? null;
-      rawClinical = mget.result[1] ?? null;
-      rawLegacy = mget.result[2] ?? null;
-    } else {
-      const [accRes, clinRes, legRes] = await Promise.all([
-        kvCommand<string | null>(['GET', KV_ACCOUNTS_KEY]),
-        kvCommand<string | null>(['GET', KV_CLINICAL_KEY]),
-        kvCommand<string | null>(['GET', KV_LEGACY_KEY]),
-      ]);
-      if (!accRes.ok && !clinRes.ok && !legRes.ok) {
-        return;
-      }
-      rawAccounts = accRes.result;
-      rawClinical = clinRes.result;
-      rawLegacy = legRes.result;
+      return {
+        ok: true,
+        accountsRaw: mget.result[0] ?? null,
+        clinicalRaw: mget.result[1] ?? null,
+        legacyRaw: mget.result[2] ?? null,
+      };
     }
+    const [accRes, clinRes, legRes] = await Promise.all([
+      kvCommand<string | null>(['GET', KV_ACCOUNTS_KEY]),
+      kvCommand<string | null>(['GET', KV_CLINICAL_KEY]),
+      kvCommand<string | null>(['GET', KV_LEGACY_KEY]),
+    ]);
+    if (!accRes.ok && !clinRes.ok && !legRes.ok) {
+      return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
+    }
+    return {
+      ok: true,
+      accountsRaw: accRes.result,
+      clinicalRaw: clinRes.result,
+      legacyRaw: legRes.result,
+    };
+  }
 
-    const parsedAccounts = parseKvJson<Partial<AccountsPayload>>(rawAccounts);
-    const parsedClinical = parseKvJson<Partial<ClinicalPayload>>(rawClinical);
-    const parsedLegacy = parseKvJson<Partial<DatabaseSchema>>(rawLegacy);
+  if (kind === 'redis') {
+    const client = getRedisClient();
+    if (!client) {
+      return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
+    }
+    const values = await client.mget(KV_ACCOUNTS_KEY, KV_CLINICAL_KEY, KV_LEGACY_KEY);
+    return {
+      ok: true,
+      accountsRaw: values[0] ?? null,
+      clinicalRaw: values[1] ?? null,
+      legacyRaw: values[2] ?? null,
+    };
+  }
+
+  // PostgreSQL
+  const pool = getPgPool();
+  if (!pool) {
+    return {ok: false, accountsRaw: null, clinicalRaw: null, legacyRaw: null};
+  }
+  await ensurePgTable(pool);
+  const res = await pool.query<{key: string; value: string}>(
+    'SELECT key, value FROM rayen_med_kv WHERE key = ANY($1)',
+    [[KV_ACCOUNTS_KEY, KV_CLINICAL_KEY, KV_LEGACY_KEY]],
+  );
+  const byKey = new Map<string, string>();
+  for (const row of res.rows) {
+    byKey.set(row.key, row.value);
+  }
+  return {
+    ok: true,
+    accountsRaw: byKey.get(KV_ACCOUNTS_KEY) ?? null,
+    clinicalRaw: byKey.get(KV_CLINICAL_KEY) ?? null,
+    legacyRaw: byKey.get(KV_LEGACY_KEY) ?? null,
+  };
+}
+
+async function remoteSetKey(key: string, value: string): Promise<boolean> {
+  const kind = getRemoteBackendKind();
+  if (!kind) return true;
+
+  if (kind === 'rest') {
+    const res = await kvCommand(['SET', key, value]);
+    return res.ok;
+  }
+
+  if (kind === 'redis') {
+    const client = getRedisClient();
+    if (!client) return false;
+    await client.set(key, value);
+    return true;
+  }
+
+  const pool = getPgPool();
+  if (!pool) return false;
+  await ensurePgTable(pool);
+  await pool.query(
+    `INSERT INTO rayen_med_kv (key, value, updated_at)
+     VALUES ($1, $2, NOW())
+     ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+    [key, value],
+  );
+  return true;
+}
+
+async function hydrateFromRemoteKv(): Promise<void> {
+  if (!hasRemoteDb()) return;
+  try {
+    const fetched = await remoteGetKeys();
+    if (!fetched.ok) return;
+
+    const parsedAccounts = parseKvJson<Partial<AccountsPayload>>(fetched.accountsRaw);
+    const parsedClinical = parseKvJson<Partial<ClinicalPayload>>(fetched.clinicalRaw);
+    const parsedLegacy = parseKvJson<Partial<DatabaseSchema>>(fetched.legacyRaw);
 
     const existing = dbCache || {
       patients: [],
@@ -290,8 +526,8 @@ async function hydrateFromRemoteKv(): Promise<void> {
       consultations: nextConsultations,
       reports: nextReports,
     };
-  } catch {
-    // Keep existing dbCache or fallback to /tmp
+  } catch (err) {
+    console.error('Remote DB hydration error:', err);
   }
 }
 
@@ -299,34 +535,37 @@ async function saveToRemoteKv(
   db: DatabaseSchema,
   scope: 'accounts' | 'clinical' | 'all' = 'all',
 ): Promise<boolean> {
-  if (!KV_URL || !KV_TOKEN) return true;
-  let ok = true;
-  if (scope === 'accounts' || scope === 'all') {
-    const accountsPayload: AccountsPayload = {
-      patients: db.patients,
-      doctors: db.doctors,
-    };
-    const res = await kvCommand([
-      'SET',
-      KV_ACCOUNTS_KEY,
-      JSON.stringify(accountsPayload),
-    ]);
-    if (!res.ok) ok = false;
+  if (!hasRemoteDb()) return true;
+  try {
+    let ok = true;
+    if (scope === 'accounts' || scope === 'all') {
+      const accountsPayload: AccountsPayload = {
+        patients: db.patients,
+        doctors: db.doctors,
+      };
+      const savedAcc = await remoteSetKey(
+        KV_ACCOUNTS_KEY,
+        JSON.stringify(accountsPayload),
+      );
+      if (!savedAcc) ok = false;
+    }
+    if (scope === 'clinical' || scope === 'all') {
+      const clinicalPayload: ClinicalPayload = {
+        dossiers: db.dossiers,
+        consultations: db.consultations,
+        reports: db.reports,
+      };
+      const savedClin = await remoteSetKey(
+        KV_CLINICAL_KEY,
+        JSON.stringify(clinicalPayload),
+      );
+      if (!savedClin) ok = false;
+    }
+    return ok;
+  } catch (err) {
+    console.error('Remote DB save error:', err);
+    return false;
   }
-  if (scope === 'clinical' || scope === 'all') {
-    const clinicalPayload: ClinicalPayload = {
-      dossiers: db.dossiers,
-      consultations: db.consultations,
-      reports: db.reports,
-    };
-    const res = await kvCommand([
-      'SET',
-      KV_CLINICAL_KEY,
-      JSON.stringify(clinicalPayload),
-    ]);
-    if (!res.ok) ok = false;
-  }
-  return ok;
 }
 
 async function saveDatabase(
@@ -511,10 +750,10 @@ export function createApiApp() {
   const app = express();
   app.use(express.json({limit: '25mb'}));
 
-  // Prevent CDN/browser caching of live API JSON and hydrate from remote KV when configured
+  // Prevent CDN/browser caching of live API JSON and hydrate from remote DB when configured
   app.use('/api', async (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
-    if (KV_URL && KV_TOKEN && req.path !== '/health') {
+    if (hasRemoteDb() && req.path !== '/health') {
       await hydrateFromRemoteKv();
     }
     next();
@@ -577,7 +816,7 @@ export function createApiApp() {
           category: doctor.category,
         };
       }
-      if (!IS_VERCEL || (KV_URL && KV_TOKEN)) {
+      if (!IS_VERCEL || hasRemoteDb()) {
         return null;
       }
     }
@@ -595,7 +834,7 @@ export function createApiApp() {
           phone: patient.phone,
         };
       }
-      if (!IS_VERCEL || (KV_URL && KV_TOKEN)) {
+      if (!IS_VERCEL || hasRemoteDb()) {
         return null;
       }
     }
@@ -625,7 +864,7 @@ export function createApiApp() {
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      persistent: !IS_VERCEL || Boolean(KV_URL && KV_TOKEN),
+      persistent: !IS_VERCEL || hasRemoteDb(),
       realtime: !IS_VERCEL,
     });
   });
@@ -707,10 +946,10 @@ export function createApiApp() {
       return;
     }
 
-    if (IS_VERCEL && (!KV_URL || !KV_TOKEN)) {
+    if (IS_VERCEL && !hasRemoteDb()) {
       res.status(503).json({
         error:
-          "Base de données non configurée sur Vercel : ajoutez Upstash Redis / Vercel KV (KV_REST_API_URL et KV_REST_API_TOKEN) dans les variables d'environnement de votre projet Vercel pour enregistrer les comptes.",
+          "Base de données non configurée sur Vercel : connectez Upstash Redis / Vercel KV, Redis (REDIS_URL) ou Postgres / Neon (POSTGRES_URL / DATABASE_URL) dans Vercel Storage puis redéployez.",
       });
       return;
     }
@@ -846,10 +1085,10 @@ export function createApiApp() {
         (trimmedPassword !== password &&
           verifyPassword(trimmedPassword, patient.passwordHash)));
     if (!patient || !patientPasswordMatches) {
-      if (!patient && IS_VERCEL && (!KV_URL || !KV_TOKEN)) {
+      if (!patient && IS_VERCEL && !hasRemoteDb()) {
         res.status(503).json({
           error:
-            "Base de données non configurée sur Vercel : connectez Upstash Redis / Vercel KV (KV_REST_API_URL et KV_REST_API_TOKEN) pour enregistrer et retrouver les comptes.",
+            "Base de données non configurée sur Vercel : connectez Upstash Redis / Vercel KV, Redis (REDIS_URL) ou Postgres / Neon (POSTGRES_URL / DATABASE_URL) dans Vercel Storage puis redéployez.",
         });
         return;
       }
@@ -958,10 +1197,10 @@ export function createApiApp() {
       return;
     }
 
-    if (IS_VERCEL && (!KV_URL || !KV_TOKEN)) {
+    if (IS_VERCEL && !hasRemoteDb()) {
       res.status(503).json({
         error:
-          "Base de données non configurée sur Vercel : ajoutez Upstash Redis / Vercel KV (KV_REST_API_URL et KV_REST_API_TOKEN) dans les variables d'environnement Vercel pour sauvegarder les comptes médecins.",
+          "Base de données non configurée sur Vercel : connectez Upstash Redis / Vercel KV, Redis (REDIS_URL) ou Postgres / Neon (POSTGRES_URL / DATABASE_URL) dans Vercel Storage puis redéployez.",
       });
       return;
     }
