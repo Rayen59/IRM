@@ -271,7 +271,12 @@ export function DoctorWorkspace({
                       <button
                         type="button"
                         onClick={() => {
+                          const now = new Date();
+                          const localDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+                          const localTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
                           setSheetTarget(dossier);
+                          setAppointmentDate(localDate);
+                          setAppointmentTime(localTime);
                           setSheetError('');
                           setHandwrittenSignature(user.name);
                           setSignatureImageUrl(null);
@@ -540,64 +545,82 @@ export function DoctorWorkspace({
         </div>
       )}
 
-      {/* MODAL: CREATE REAL CONSULTATION SHEET */}
+      {/* MODAL: CREATE REAL CONSULTATION SHEET (PURE WHITE & BLACK, BOLD TYPOGRAPHY, AUTO TIME & BOTTOM SIGNATURE PAGE) */}
       {sheetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 overflow-y-auto">
-          <div className="w-full max-w-2xl bg-white rounded-2xl shadow-xl border border-slate-200 overflow-hidden my-8">
-            <div className="bg-[#0B57D0] text-white px-6 py-4 flex items-center justify-between">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-3 sm:p-5 overflow-y-auto">
+          <div className="w-full max-w-3xl bg-white text-black border-2 border-black shadow-2xl overflow-hidden my-6 font-display">
+            {/* White & Black Official Sheet Header (Zero Blue) */}
+            <div className="bg-white text-black border-b-2 border-black px-6 py-4 flex items-center justify-between gap-4">
               <div>
-                <p className="text-xs text-blue-100 font-semibold">
-                  Dr.Med Rayen Bouazizi · Nouvelle Fiche Patient
+                <p className="text-[11px] font-extrabold uppercase tracking-[0.18em] text-black">
+                  Dr.Med Rayen Bouazizi · Fiche Officielle A4
                 </p>
-                <h3 className="text-lg font-bold">
+                <h3 className="text-lg sm:text-xl font-extrabold text-black mt-0.5">
                   Organiser une Consultation Réelle — {sheetTarget.patientName}
                 </h3>
+                <p className="text-xs font-bold text-black mt-0.5">
+                  Horodatage automatique :{' '}
+                  {new Date().toLocaleDateString('fr-FR', {
+                    day: '2-digit',
+                    month: 'long',
+                    year: 'numeric',
+                  })}{' '}
+                  à{' '}
+                  {new Date().toLocaleTimeString('fr-FR', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSheetTarget(null)}
-                className="p-1.5 text-white/80 hover:text-white rounded-lg cursor-pointer"
+                className="p-2 bg-white hover:bg-neutral-100 text-black border-2 border-black cursor-pointer shrink-0"
+                aria-label="Fermer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleCreateSheet} className="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+            <form
+              onSubmit={handleCreateSheet}
+              className="p-6 sm:p-8 space-y-5 max-h-[82vh] overflow-y-auto bg-white text-black"
+            >
               {sheetError && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs font-medium text-red-700">
+                <div className="p-3 bg-white border-2 border-black text-xs font-extrabold text-black">
                   {sheetError}
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Date de la consultation réelle
+                  <label className="block text-xs font-extrabold uppercase tracking-wider text-black mb-1.5">
+                    Date du rendez-vous (remplie automatiquement)
                   </label>
                   <input
                     type="date"
                     required
                     value={appointmentDate}
                     onChange={(e) => setAppointmentDate(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+                    className="w-full px-3.5 py-2.5 text-sm font-bold text-black bg-white border-2 border-black focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                    Heure du rendez-vous
+                  <label className="block text-xs font-extrabold uppercase tracking-wider text-black mb-1.5">
+                    Heure automatique du rendez-vous
                   </label>
                   <input
                     type="time"
                     required
                     value={appointmentTime}
                     onChange={(e) => setAppointmentTime(e.target.value)}
-                    className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+                    className="w-full px-3.5 py-2.5 text-sm font-bold text-black bg-white border-2 border-black focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                <label className="block text-xs font-extrabold uppercase tracking-wider text-black mb-1.5">
                   Lieu / Cabinet médical
                 </label>
                 <input
@@ -605,13 +628,13 @@ export function DoctorWorkspace({
                   required
                   value={clinicLocation}
                   onChange={(e) => setClinicLocation(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+                  className="w-full px-3.5 py-2.5 text-sm font-bold text-black bg-white border-2 border-black focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Éléments que le patient doit apporter lors de la consultation (un par ligne)
+                <label className="block text-xs font-extrabold uppercase tracking-wider text-black mb-1.5">
+                  Éléments que le patient doit apporter (un par ligne)
                 </label>
                 <div className="flex flex-wrap gap-1.5 mb-2">
                   {QUICK_ITEMS.map((item) => (
@@ -619,7 +642,7 @@ export function DoctorWorkspace({
                       key={item}
                       type="button"
                       onClick={() => appendChecklistItem(item)}
-                      className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-[#0B57D0] border border-blue-200 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 bg-white hover:bg-neutral-100 text-black border border-black text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                     >
                       <Plus className="w-3 h-3" />
                       {item}
@@ -631,12 +654,12 @@ export function DoctorWorkspace({
                   value={itemsText}
                   onChange={(e) => setItemsText(e.target.value)}
                   placeholder="Ex. CD de l'IRM cérébrale&#10;Bilan sanguin complet à jeun&#10;Anciennes ordonnances..."
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+                  className="w-full px-3.5 py-2.5 text-sm font-bold text-black bg-white border-2 border-black focus:outline-none"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                <label className="block text-xs font-extrabold uppercase tracking-wider text-black mb-1.5">
                   Observations & Consignes médicales du médecin
                 </label>
                 <textarea
@@ -644,42 +667,46 @@ export function DoctorWorkspace({
                   value={doctorNotes}
                   onChange={(e) => setDoctorNotes(e.target.value)}
                   placeholder="Rédigez vos recommandations personnalisées pour le rendez-vous..."
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl"
+                  className="w-full px-3.5 py-2.5 text-sm font-bold text-black bg-white border-2 border-black focus:outline-none"
                 />
               </div>
 
-              <SignaturePad
-                value={signatureImageUrl}
-                onChange={setSignatureImageUrl}
-              />
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1.5">
-                  Nom du médecin signataire (affiché sous la signature)
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={handwrittenSignature}
-                  onChange={(e) => setHandwrittenSignature(e.target.value)}
-                  className="w-full px-3.5 py-2 text-sm border border-slate-300 rounded-xl font-semibold text-black"
+              {/* Bottom of Sheet Section: Auto Time + Full-Screen Signature Pad */}
+              <div className="pt-4 border-t-2 border-black space-y-4 bg-white">
+                <SignaturePad
+                  value={signatureImageUrl}
+                  doctorName={handwrittenSignature || user.name}
+                  onChange={setSignatureImageUrl}
                 />
+
+                <div>
+                  <label className="block text-xs font-extrabold uppercase tracking-wider text-black mb-1.5">
+                    Nom du médecin signataire (affiché sous la signature au bas de la fiche)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={handwrittenSignature}
+                    onChange={(e) => setHandwrittenSignature(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm font-extrabold text-black bg-white border-2 border-black focus:outline-none"
+                  />
+                </div>
               </div>
 
-              <div className="flex justify-end gap-3 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-end gap-3 pt-4 border-t-2 border-black bg-white">
                 <button
                   type="button"
                   onClick={() => setSheetTarget(null)}
-                  className="px-4 py-2 text-sm font-semibold text-slate-600 cursor-pointer"
+                  className="px-4 py-2.5 bg-white hover:bg-neutral-100 text-black border-2 border-black text-sm font-bold cursor-pointer"
                 >
                   Annuler
                 </button>
                 <button
                   type="submit"
                   disabled={creatingSheet}
-                  className="px-5 py-2.5 bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold rounded-xl cursor-pointer"
+                  className="px-6 py-2.5 bg-black hover:bg-neutral-800 text-white border-2 border-black text-sm font-extrabold cursor-pointer"
                 >
-                  {creatingSheet ? 'Création...' : 'Envoyer la Fiche au Patient'}
+                  {creatingSheet ? 'Création...' : 'Enregistrer et Envoyer la Fiche A4'}
                 </button>
               </div>
             </form>
